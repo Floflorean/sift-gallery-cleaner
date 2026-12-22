@@ -80,15 +80,19 @@ fun SwipeDeck(
     val offsetY = remember(topItem.stableKey) { Animatable(0f) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(pendingTrigger, topItem.stableKey) {
+    LaunchedEffect(pendingTrigger) {
         val trigger = pendingTrigger ?: return@LaunchedEffect
-        onTriggerConsumed()
-        val targetX = if (trigger.second == SwipeTrigger.KEEP) screenWidthPx * 1.35f else -screenWidthPx * 1.35f
-        offsetX.animateTo(targetX, animationSpec = tween(durationMillis = 210))
-        if (trigger.second == SwipeTrigger.KEEP) {
-            onSwipeKeep(topItem)
-        } else {
-            onSwipeTrash(topItem)
+        val itemToSwipe = topItem
+        try {
+            val targetX = if (trigger.second == SwipeTrigger.KEEP) screenWidthPx * 1.35f else -screenWidthPx * 1.35f
+            offsetX.animateTo(targetX, animationSpec = tween(durationMillis = 210))
+            if (trigger.second == SwipeTrigger.KEEP) {
+                onSwipeKeep(itemToSwipe)
+            } else {
+                onSwipeTrash(itemToSwipe)
+            }
+        } finally {
+            onTriggerConsumed()
         }
     }
 

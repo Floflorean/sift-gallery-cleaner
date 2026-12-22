@@ -233,7 +233,7 @@ fun DeckScreen(
 
             FilledTonalIconButton(
                 onClick = {
-                    if (topItem != null) {
+                    if (topItem != null && pendingTrigger == null) {
                         pendingTrigger = System.nanoTime() to SwipeTrigger.TRASH
                     }
                 },
@@ -253,7 +253,7 @@ fun DeckScreen(
 
             FilledTonalIconButton(
                 onClick = {
-                    if (topItem != null) {
+                    if (topItem != null && pendingTrigger == null) {
                         pendingTrigger = System.nanoTime() to SwipeTrigger.KEEP
                     }
                 },
