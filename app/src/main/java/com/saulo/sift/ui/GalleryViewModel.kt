@@ -13,13 +13,16 @@ import com.saulo.sift.model.MediaFilter
 import com.saulo.sift.model.MediaItem
 import com.saulo.sift.model.SortOrder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SwipeDecision(
     val item: MediaItem,
@@ -79,6 +82,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _undoStack = MutableStateFlow<List<SwipeDecision>>(emptyList())
     private val _latestProgress = MutableStateFlow(SavedProgress())
 
+    private var refreshJob: Job? = null
+    private var deckBuildJob: Job? = null
+
     init {
         viewModelScope.launch {
             progressStore.progressFlow.collect { saved ->
@@ -97,8 +103,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
+     * Lightweight list of staged trash items for TrashReviewSheet so DeckScreen
+     * never has to subscribe to homeUiState's 25k-item bucketing pipeline.
+     */
+    val stagedTrashFlow: StateFlow<List<MediaItem>> = _stagedTrashMap
+        .map { it.values.toList() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    /**
      * Heavy 25k-item filtering & bucketing runs strictly off the main thread on Dispatchers.Default,
-     * and is completely decoupled from _activeSession / _undoStack so rapid swipes NEVER trigger it.
+     * and only stays active while HomeScreen is subscribed (WhileSubscribed).
      */
     val homeUiState: StateFlow<HomeUiState> = combine(
         _isLoading,
@@ -108,7 +126,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     ) { loading, allMedia, cfg, trashMap ->
         val trashKeys = trashMap.keys
         val stagedList = trashMap.values.toList()
-        val stagedBytes = stagedList.sumOf { it.sizeBytes }
+        var stagedBytes = 0L
+        for (item in stagedList) stagedBytes += item.sizeBytes
 
         if (loading) {
             return@combine HomeUiState(
@@ -191,7 +210,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     )
 
     fun refreshMedia() {
-        viewModelScope.launch {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             _isLoading.value = true
             _allMedia.value = repository.loadAllMedia()
             _isLoading.value = false
@@ -199,9 +219,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun flushPendingProgress() {
-        viewModelScope.launch {
-            progressStore.flushNow()
-        }
+        progressStore.flushAsync()
     }
 
     fun selectFilter(filter: MediaFilter) {
@@ -214,13 +232,21 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectSortOrder(order: SortOrder) {
         _sortOrder.value = order
-        _activeSession.value = _activeSession.value?.let { session ->
-            val reviewedPrefix = session.queue.subList(0, session.reviewedInSession)
-            val remainingSorted = applySort(
-                session.queue.subList(session.reviewedInSession, session.queue.size),
-                order
-            )
-            session.copy(queue = reviewedPrefix + remainingSorted)
+        val session = _activeSession.value ?: return
+        deckBuildJob?.cancel()
+        deckBuildJob = viewModelScope.launch {
+            val splitIndex = session.reviewedInSession.coerceIn(0, session.queue.size)
+            val reordered = withContext(Dispatchers.Default) {
+                val reviewedPrefix = session.queue.subList(0, splitIndex)
+                val remainingSorted = applySort(
+                    session.queue.subList(splitIndex, session.queue.size),
+                    order
+                )
+                reviewedPrefix + remainingSorted
+            }
+            if (_activeSession.value?.title == session.title) {
+                _activeSession.value = session.copy(queue = reordered)
+            }
         }
     }
 
@@ -238,75 +264,95 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun openBucket(bucket: MediaBucket, includeReviewed: Boolean = false) {
         val kept = _latestProgress.value.keptKeys
-        val trashKeys = _stagedTrashMap.value.keys
-        val candidates = bucket.items.filter { item ->
-            item.stableKey !in trashKeys && (includeReviewed || item.stableKey !in kept)
+        val trashKeys = HashSet(_stagedTrashMap.value.keys)
+        val groupMode = _groupMode.value
+        val sortOrder = _sortOrder.value
+
+        deckBuildJob?.cancel()
+        deckBuildJob = viewModelScope.launch {
+            val sorted = withContext(Dispatchers.Default) {
+                val candidates = bucket.items.filter { item ->
+                    item.stableKey !in trashKeys && (includeReviewed || item.stableKey !in kept)
+                }
+                val finalQueue = if (candidates.isEmpty() && !includeReviewed) {
+                    bucket.items.filter { it.stableKey !in trashKeys }
+                } else {
+                    candidates
+                }
+                if (finalQueue.isEmpty()) {
+                    emptyList()
+                } else if (groupMode == GroupMode.RANDOM) {
+                    finalQueue.shuffled()
+                } else {
+                    applySort(finalQueue, sortOrder)
+                }
+            }
+            if (sorted.isEmpty()) return@launch
+            _undoStack.value = emptyList()
+            _activeSession.value = DeckSession(
+                title = bucket.title,
+                queue = sorted,
+                cursorIndex = 0
+            )
         }
-        val finalQueue = if (candidates.isEmpty() && !includeReviewed) {
-            bucket.items.filter { it.stableKey !in trashKeys }
-        } else {
-            candidates
-        }
-        val sorted = if (_groupMode.value == GroupMode.RANDOM) {
-            finalQueue.shuffled()
-        } else {
-            applySort(finalQueue, _sortOrder.value)
-        }
-        _undoStack.value = emptyList()
-        _activeSession.value = DeckSession(
-            title = bucket.title,
-            queue = sorted,
-            cursorIndex = 0
-        )
     }
 
     fun openQuickClean(limit: Int? = null, shuffle: Boolean = false) {
         val filter = _selectedFilter.value
         val sort = _sortOrder.value
         val kept = _latestProgress.value.keptKeys
-        val trashKeys = _stagedTrashMap.value.keys
+        val trashKeys = HashSet(_stagedTrashMap.value.keys)
+        val allMediaSnapshot = _allMedia.value
 
-        val filtered = _allMedia.value.filter { matchesFilter(it, filter) }
-        val unreviewed = filtered.filter { it.stableKey !in kept && it.stableKey !in trashKeys }
-        val base = unreviewed.ifEmpty { filtered.filter { it.stableKey !in trashKeys } }
-        val ordered = if (shuffle) base.shuffled() else applySort(base, sort)
-        val finalQueue = if (limit != null) ordered.take(limit) else ordered
-        val title = when {
-            shuffle && limit != null -> "Random $limit · ${filter.label}"
-            shuffle -> "Random Mix · ${filter.label}"
-            else -> "Quick Clean · ${filter.label}"
+        deckBuildJob?.cancel()
+        deckBuildJob = viewModelScope.launch {
+            val finalQueue = withContext(Dispatchers.Default) {
+                val filtered = allMediaSnapshot.filter { matchesFilter(it, filter) }
+                val unreviewed = filtered.filter { it.stableKey !in kept && it.stableKey !in trashKeys }
+                val base = unreviewed.ifEmpty { filtered.filter { it.stableKey !in trashKeys } }
+                if (base.isEmpty()) return@withContext emptyList()
+                val ordered = if (shuffle) base.shuffled() else applySort(base, sort)
+                if (limit != null) ordered.take(limit) else ordered
+            }
+            if (finalQueue.isEmpty()) return@launch
+            val title = when {
+                shuffle && limit != null -> "Random $limit · ${filter.label}"
+                shuffle -> "Random Mix · ${filter.label}"
+                else -> "Quick Clean · ${filter.label}"
+            }
+            _undoStack.value = emptyList()
+            _activeSession.value = DeckSession(
+                title = title,
+                queue = finalQueue,
+                cursorIndex = 0
+            )
         }
-        _undoStack.value = emptyList()
-        _activeSession.value = DeckSession(
-            title = title,
-            queue = finalQueue,
-            cursorIndex = 0
-        )
     }
 
     fun closeDeck() {
+        deckBuildJob?.cancel()
         _activeSession.value = null
         _undoStack.value = emptyList()
         flushPendingProgress()
     }
 
-    /** O(1) advance + batched disk write */
+    /** O(1) advance + batched disk write (guarded against duplicate commits) */
     fun swipeKeep(item: MediaItem) {
-        advanceCursorIfMatches(item)
+        if (!advanceCursorIfMatches(item)) return
         _undoStack.value = _undoStack.value + SwipeDecision(item, wasTrashed = false)
         progressStore.markKeptBatched(item.stableKey)
     }
 
-    /** O(1) advance + O(1) map insert */
+    /** O(1) advance + map insert (guarded against duplicate commits) */
     fun swipeTrash(item: MediaItem) {
-        advanceCursorIfMatches(item)
+        if (!advanceCursorIfMatches(item)) return
         val updated = LinkedHashMap(_stagedTrashMap.value)
         updated[item.stableKey] = item
         _stagedTrashMap.value = updated
         _undoStack.value = _undoStack.value + SwipeDecision(item, wasTrashed = true)
     }
 
-    /** O(1) cursor rewind */
+    /** O(1) cursor rewind with duplicate-entry protection */
     fun undoLast() {
         val stack = _undoStack.value
         if (stack.isEmpty()) return
@@ -324,11 +370,24 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _activeSession.value = _activeSession.value?.let { session ->
             val prevIdx = (session.cursorIndex - 1).coerceAtLeast(0)
             if (session.queue.getOrNull(prevIdx)?.stableKey == last.item.stableKey) {
-                session.copy(cursorIndex = prevIdx)
+                // Defensively strip any duplicate of this item in the remaining suffix
+                val split = session.reviewedInSession
+                val suffix = session.queue.subList(split, session.queue.size)
+                if (suffix.any { it.stableKey == last.item.stableKey }) {
+                    val prefix = session.queue.subList(0, split)
+                    session.copy(
+                        queue = prefix + suffix.filterNot { it.stableKey == last.item.stableKey },
+                        cursorIndex = prevIdx
+                    )
+                } else {
+                    session.copy(cursorIndex = prevIdx)
+                }
             } else {
-                // Fallback if queue was re-sorted after swipe
-                val prefix = session.queue.subList(0, session.reviewedInSession)
-                val suffix = session.queue.subList(session.reviewedInSession, session.queue.size)
+                val split = session.reviewedInSession
+                val prefix = session.queue.subList(0, split)
+                val suffix = session.queue
+                    .subList(split, session.queue.size)
+                    .filterNot { it.stableKey == last.item.stableKey }
                 session.copy(queue = prefix + last.item + suffix)
             }
         }
@@ -338,12 +397,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val updated = LinkedHashMap(_stagedTrashMap.value)
         updated.remove(item.stableKey)
         _stagedTrashMap.value = updated
+        _undoStack.value = _undoStack.value.filterNot { it.item.stableKey == item.stableKey }
 
         _activeSession.value = _activeSession.value?.let { session ->
-            val remaining = session.queue.subList(session.reviewedInSession, session.queue.size)
-            if (remaining.none { it.stableKey == item.stableKey }) {
-                val prefix = session.queue.subList(0, session.reviewedInSession)
-                session.copy(queue = prefix + item + remaining)
+            val split = session.reviewedInSession
+            val prefix = session.queue.subList(0, split)
+            val remaining = session.queue.subList(split, session.queue.size)
+            // Only re-insert if this item actually came from the active session's reviewed prefix
+            val belongedToSession = prefix.any { it.stableKey == item.stableKey }
+            if (belongedToSession && remaining.none { it.stableKey == item.stableKey }) {
+                val cleanedPrefix = prefix.filterNot { it.stableKey == item.stableKey }
+                session.copy(
+                    queue = cleanedPrefix + item + remaining,
+                    cursorIndex = cleanedPrefix.size
+                )
             } else {
                 session
             }
@@ -354,12 +421,28 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val restored = _stagedTrashMap.value.values.toList()
         _stagedTrashMap.value = LinkedHashMap()
         if (restored.isNotEmpty()) {
+            val restoredKeys = restored.mapTo(HashSet()) { it.stableKey }
+            _undoStack.value = _undoStack.value.filterNot { it.item.stableKey in restoredKeys }
+
             _activeSession.value = _activeSession.value?.let { session ->
-                val remaining = session.queue.subList(session.reviewedInSession, session.queue.size)
-                val existing = remaining.mapTo(HashSet()) { it.stableKey }
-                val toAdd = restored.filter { it.stableKey !in existing }
-                val prefix = session.queue.subList(0, session.reviewedInSession)
-                session.copy(queue = prefix + toAdd + remaining)
+                val split = session.reviewedInSession
+                val prefix = session.queue.subList(0, split)
+                val remaining = session.queue.subList(split, session.queue.size)
+                val prefixKeys = prefix.mapTo(HashSet()) { it.stableKey }
+                val existingRemaining = remaining.mapTo(HashSet()) { it.stableKey }
+                val toAdd = restored.filter {
+                    it.stableKey in prefixKeys && it.stableKey !in existingRemaining
+                }
+                if (toAdd.isEmpty()) {
+                    session
+                } else {
+                    val toAddKeys = toAdd.mapTo(HashSet()) { it.stableKey }
+                    val cleanedPrefix = prefix.filterNot { it.stableKey in toAddKeys }
+                    session.copy(
+                        queue = cleanedPrefix + toAdd + remaining,
+                        cursorIndex = cleanedPrefix.size
+                    )
+                }
             }
         }
     }
@@ -374,11 +457,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
         _allMedia.value = _allMedia.value.filterNot { it.stableKey in deletedKeys }
         _activeSession.value = _activeSession.value?.let { session ->
+            val split = session.reviewedInSession
             val remaining = session.queue
-                .subList(session.reviewedInSession, session.queue.size)
+                .subList(split, session.queue.size)
                 .filterNot { it.stableKey in deletedKeys }
             val prefix = session.queue
-                .subList(0, session.reviewedInSession)
+                .subList(0, split)
                 .filterNot { it.stableKey in deletedKeys }
             session.copy(queue = prefix + remaining, cursorIndex = prefix.size)
         }
@@ -390,18 +474,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
-        flushPendingProgress()
+        progressStore.flushAsync()
         super.onCleared()
     }
 
-    private fun advanceCursorIfMatches(item: MediaItem) {
-        _activeSession.value = _activeSession.value?.let { session ->
-            if (session.headItem?.stableKey == item.stableKey) {
-                session.copy(cursorIndex = (session.cursorIndex + 1).coerceAtMost(session.queue.size))
-            } else {
-                session
-            }
-        }
+    private fun advanceCursorIfMatches(item: MediaItem): Boolean {
+        val session = _activeSession.value ?: return false
+        if (session.headItem?.stableKey != item.stableKey) return false
+        _activeSession.value = session.copy(
+            cursorIndex = (session.cursorIndex + 1).coerceAtMost(session.queue.size)
+        )
+        return true
     }
 
     private fun matchesFilter(item: MediaItem, filter: MediaFilter): Boolean =
@@ -456,12 +539,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                         reviewedCount = acc.reviewed,
                         totalSizeBytes = acc.totalBytes,
                         coverUri = cover?.uri,
-                        coverIsVideo = cover?.isVideo == true
+                        coverIsVideo = cover?.isVideo == true,
+                        numericSortKey = ym
                     )
                 }.let { list ->
                     when (sortOrder) {
-                        SortOrder.NEWEST -> list.sortedByDescending { it.key }
-                        SortOrder.OLDEST -> list.sortedBy { it.key }
+                        SortOrder.NEWEST -> list.sortedByDescending { it.numericSortKey }
+                        SortOrder.OLDEST -> list.sortedBy { it.numericSortKey }
                         SortOrder.LARGEST -> list.sortedByDescending { it.totalSizeBytes }
                     }
                 }
@@ -501,7 +585,18 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
             GroupMode.RANDOM -> {
                 val unreviewed = items.filter { it.stableKey !in keptKeys && it.stableKey !in trashKeys }
-                val pool = unreviewed.ifEmpty { items }
+                val pool = unreviewed.ifEmpty { items }.shuffled()
+                var sum25 = 0L
+                var sum50 = 0L
+                var sumAll = 0L
+                for (i in pool.indices) {
+                    val sz = pool[i].sizeBytes
+                    sumAll += sz
+                    if (i < 50) {
+                        sum50 += sz
+                        if (i < 25) sum25 += sz
+                    }
+                }
                 val p25 = pool.take(25)
                 buildList {
                     add(
@@ -510,7 +605,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                             title = "Quick Shuffle · ${p25.size} items",
                             items = p25,
                             reviewedCount = 0,
-                            totalSizeBytes = p25.sumOf { it.sizeBytes },
+                            totalSizeBytes = sum25,
                             coverUri = p25.firstOrNull()?.uri,
                             coverIsVideo = p25.firstOrNull()?.isVideo == true
                         )
@@ -523,7 +618,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                                 title = "Deep Shuffle · ${p50.size} items",
                                 items = p50,
                                 reviewedCount = 0,
-                                totalSizeBytes = p50.sumOf { it.sizeBytes },
+                                totalSizeBytes = sum50,
                                 coverUri = p50.getOrNull(1)?.uri ?: p50.firstOrNull()?.uri,
                                 coverIsVideo = p50.getOrNull(1)?.isVideo == true
                             )
@@ -535,7 +630,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                             title = "Full Shuffle · ${pool.size} items",
                             items = pool,
                             reviewedCount = 0,
-                            totalSizeBytes = pool.sumOf { it.sizeBytes },
+                            totalSizeBytes = sumAll,
                             coverUri = pool.lastOrNull()?.uri,
                             coverIsVideo = pool.lastOrNull()?.isVideo == true
                         )

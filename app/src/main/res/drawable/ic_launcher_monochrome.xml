@@ -13,6 +13,7 @@
     <!-- Front photo card with minimalist mountain cutout -->
     <path
         android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
         android:pathData="M41,42 L74,45.5 C76.8,45.8 78.8,48.3 78.5,51.1 L75.5,76.5 C75.2,79.3 72.7,81.3 69.9,81 L36.9,77.5 C34.1,77.2 32.1,74.7 32.4,71.9 L35.4,46.5 C35.7,43.7 38.2,41.7 41,42 Z M64,53 A4.2,4.2 0 1,0 64,61.4 A4.2,4.2 0 1,0 64,53 Z M38,72.2 L70.2,75.6 L71.2,67.5 C64,66.5 59,61 52,58.5 C46,56.5 41.5,58 39.2,60.5 Z" />
     <!-- Top-right 4-point sparkle -->
     <path

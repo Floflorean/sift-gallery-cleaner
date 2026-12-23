@@ -20,10 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
@@ -35,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -49,8 +48,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -64,6 +65,7 @@ import com.saulo.sift.ui.components.SwipeTrigger
 import com.saulo.sift.ui.icons.SiftIcons
 import com.saulo.sift.ui.theme.KeepEmerald
 import com.saulo.sift.ui.theme.TrashCoral
+import kotlinx.coroutines.delay
 
 @Composable
 fun DeckScreen(
@@ -72,6 +74,7 @@ fun DeckScreen(
     stagedTrashCount: Int,
     stagedTrashBytes: Long,
     canUndo: Boolean,
+    isTrashSheetOpen: Boolean,
     onBack: () -> Unit,
     onSelectSortOrder: (SortOrder) -> Unit,
     onSwipeKeep: (MediaItem) -> Unit,
@@ -84,6 +87,12 @@ fun DeckScreen(
     var triggerSeq by remember { mutableLongStateOf(0L) }
     var inspectItem by remember { mutableStateOf<MediaItem?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var hasSeenItems by remember { mutableStateOf(!session.isEmpty) }
+    var didAutoBack by remember { mutableStateOf(false) }
+
+    LaunchedEffect(session.isEmpty) {
+        if (!session.isEmpty) hasSeenItems = true
+    }
 
     val topItem = session.headItem
     val trashSizeLabel = remember(stagedTrashBytes) { formatFileSize(stagedTrashBytes) }
@@ -103,7 +112,14 @@ fun DeckScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = {
+                    if (!didAutoBack) {
+                        didAutoBack = true
+                        onBack()
+                    }
+                }
+            ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
             }
 
@@ -188,6 +204,17 @@ fun DeckScreen(
 
         Spacer(modifier = Modifier.height(14.dp))
 
+        // Auto-return straight to Gallery as soon as the final card finishes flying out
+        LaunchedEffect(session.isEmpty, hasSeenItems, isTrashSheetOpen) {
+            if (hasSeenItems && session.isEmpty && !isTrashSheetOpen && !didAutoBack) {
+                delay(130L)
+                if (!didAutoBack) {
+                    didAutoBack = true
+                    onBack()
+                }
+            }
+        }
+
         // Main swipe card stage
         Box(
             modifier = Modifier
@@ -196,25 +223,17 @@ fun DeckScreen(
                 .padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (session.isEmpty) {
-                DeckCompletedState(
-                    stagedTrashCount = stagedTrashCount,
-                    stagedTrashBytes = stagedTrashBytes,
-                    onReviewTrash = onOpenTrashSheet,
-                    onDone = onBack
-                )
-            } else {
-                SwipeDeck(
-                    items = session.queue,
-                    cursorIndex = session.cursorIndex,
-                    pendingTrigger = pendingTrigger,
-                    onTriggerConsumed = { pendingTrigger = null },
-                    onSwipeKeep = onSwipeKeep,
-                    onSwipeTrash = onSwipeTrash,
-                    onTapInspect = { item -> if (!item.isVideo) inspectItem = item },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            SwipeDeck(
+                items = session.queue,
+                cursorIndex = session.cursorIndex,
+                pendingTrigger = pendingTrigger,
+                onTriggerConsumed = { pendingTrigger = null },
+                onSwipeKeep = onSwipeKeep,
+                onSwipeTrash = onSwipeTrash,
+                onTapInspect = { item -> if (!item.isVideo) inspectItem = item },
+                isVideoPaused = isTrashSheetOpen || inspectItem != null,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         // Bottom ergonomic thumb dock (zero button lock -> rapid-fire Keep/Trash taps work instantly!)
@@ -293,73 +312,13 @@ fun DeckScreen(
 }
 
 @Composable
-private fun DeckCompletedState(
-    stagedTrashCount: Int,
-    stagedTrashBytes: Long,
-    onReviewTrash: () -> Unit,
-    onDone: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.CheckCircle,
-                contentDescription = null,
-                tint = KeepEmerald,
-                modifier = Modifier.size(54.dp)
-            )
-            Text(
-                text = "All caught up!",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = if (stagedTrashCount > 0) {
-                    "You staged $stagedTrashCount items (${formatFileSize(stagedTrashBytes)}) for Trash."
-                } else {
-                    "Every item in this deck has been reviewed."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            if (stagedTrashCount > 0) {
-                Button(
-                    onClick = onReviewTrash,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Text("Review & Empty Trash")
-                }
-            }
-
-            Button(
-                onClick = onDone,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Text("Back to Gallery")
-            }
-        }
-    }
-}
-
-@Composable
 private fun FullscreenImageDialog(
     item: MediaItem,
     onDismiss: () -> Unit
 ) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+    var scale by remember(item.stableKey) { mutableFloatStateOf(1f) }
+    var offset by remember(item.stableKey) { mutableStateOf(Offset.Zero) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -369,11 +328,21 @@ private fun FullscreenImageDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .pointerInput(Unit) {
+                .onSizeChanged { viewportSize = it }
+                .pointerInput(item.stableKey) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         val newScale = (scale * zoom).coerceIn(1f, 5f)
                         scale = newScale
-                        offset = if (newScale > 1f) offset + pan else Offset.Zero
+                        if (newScale > 1f) {
+                            val maxX = ((viewportSize.width * (newScale - 1f)) / 2f).coerceAtLeast(0f)
+                            val maxY = ((viewportSize.height * (newScale - 1f)) / 2f).coerceAtLeast(0f)
+                            offset = Offset(
+                                x = (offset.x + pan.x).coerceIn(-maxX, maxX),
+                                y = (offset.y + pan.y).coerceIn(-maxY, maxY)
+                            )
+                        } else {
+                            offset = Offset.Zero
+                        }
                     }
                 }
         ) {

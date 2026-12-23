@@ -8,6 +8,8 @@ import com.saulo.sift.model.MediaItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import java.time.DateTimeException
+import java.time.Instant
 import java.time.ZoneId
 
 class MediaRepository(private val context: Context) {
@@ -36,6 +38,22 @@ class MediaRepository(private val context: Context) {
         while (i < a.size) result.add(a[i++])
         while (j < b.size) result.add(b[j++])
         return result
+    }
+
+    private fun normalizeTimestampMs(dateTakenRaw: Long, dateAddedRaw: Long, fallbackNowMs: Long): Long {
+        val takenMs = when {
+            dateTakenRaw in 1L..SECONDS_THRESHOLD -> dateTakenRaw * 1000L
+            dateTakenRaw > SECONDS_THRESHOLD -> dateTakenRaw
+            else -> 0L
+        }
+        if (takenMs > 0L) return takenMs
+
+        val addedMs = when {
+            dateAddedRaw in 1L..SECONDS_THRESHOLD -> dateAddedRaw * 1000L
+            dateAddedRaw > SECONDS_THRESHOLD -> dateAddedRaw
+            else -> 0L
+        }
+        return if (addedMs > 0L) addedMs else fallbackNowMs
     }
 
     private fun queryMedia(isVideo: Boolean, zone: ZoneId): List<MediaItem> {
@@ -71,50 +89,91 @@ class MediaRepository(private val context: Context) {
         val selection = selectionParts.joinToString(" AND ")
         val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
 
-        val results = ArrayList<MediaItem>(256)
+        val cursor = try {
+            context.contentResolver.query(
+                collection,
+                projection,
+                selection,
+                null,
+                sortOrder
+            )
+        } catch (_: SecurityException) {
+            return emptyList()
+        } ?: return emptyList()
 
-        context.contentResolver.query(
-            collection,
-            projection,
-            selection,
-            null,
-            sortOrder
-        )?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-            val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
-            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
-            val addedCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
-            val takenCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
-            val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
-            val pathCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
-            val widthCol = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
-            val heightCol = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
-            val durationCol = if (isVideo) cursor.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
+        val fallbackNowMs = System.currentTimeMillis()
+        var isSorted = true
+        var prevTimestampMs = Long.MAX_VALUE
 
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(idCol)
+        // Lightweight month-window cache avoids 99% of ZonedDateTime allocations on sorted scans
+        var cachedMonthStartMs = Long.MIN_VALUE
+        var cachedMonthEndMs = Long.MIN_VALUE
+        var cachedYearMonthInt = 0
+
+        val results = cursor.use { c ->
+            val idCol = c.getColumnIndex(MediaStore.MediaColumns._ID)
+            if (idCol < 0) return emptyList()
+
+            val nameCol = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            val mimeCol = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+            val sizeCol = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+            val addedCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+            val takenCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_TAKEN)
+            val bucketCol = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+            val pathCol = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+            val widthCol = c.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+            val heightCol = c.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
+            val durationCol = if (isVideo) c.getColumnIndex(MediaStore.Video.Media.DURATION) else -1
+
+            val initialCapacity = c.count.coerceIn(0, 200_000).coerceAtLeast(16)
+            val list = ArrayList<MediaItem>(initialCapacity)
+
+            while (c.moveToNext()) {
+                val id = c.getLong(idCol)
                 val uri = ContentUris.withAppendedId(collection, id)
-                val name = cursor.getString(nameCol) ?: "Untitled"
-                val mime = cursor.getString(mimeCol) ?: if (isVideo) "video/*" else "image/*"
-                val size = cursor.getLong(sizeCol)
-                val dateAddedSec = cursor.getLong(addedCol)
-                val dateTakenMs = if (takenCol >= 0) cursor.getLong(takenCol) else 0L
-                val timestampMs = when {
-                    dateTakenMs > 0L -> dateTakenMs
-                    dateAddedSec > 0L -> dateAddedSec * 1000L
-                    else -> System.currentTimeMillis()
+                val name = (if (nameCol >= 0) c.getString(nameCol) else null) ?: "Untitled"
+                val mime = (if (mimeCol >= 0) c.getString(mimeCol) else null) ?: if (isVideo) "video/*" else "image/*"
+                val size = if (sizeCol >= 0) c.getLong(sizeCol) else 0L
+                val dateAddedRaw = if (addedCol >= 0) c.getLong(addedCol) else 0L
+                val dateTakenRaw = if (takenCol >= 0) c.getLong(takenCol) else 0L
+                val timestampMs = normalizeTimestampMs(dateTakenRaw, dateAddedRaw, fallbackNowMs)
+
+                if (timestampMs > prevTimestampMs) {
+                    isSorted = false
                 }
-                val bucket = if (bucketCol >= 0) cursor.getString(bucketCol).orEmpty().ifBlank { "Other" } else "Other"
-                val relPath = if (pathCol >= 0) cursor.getString(pathCol).orEmpty() else ""
-                val width = if (widthCol >= 0) cursor.getInt(widthCol) else 0
-                val height = if (heightCol >= 0) cursor.getInt(heightCol) else 0
-                val duration = if (durationCol >= 0) cursor.getLong(durationCol) else 0L
+                prevTimestampMs = timestampMs
+
+                val yearMonthInt = if (timestampMs in cachedMonthStartMs until cachedMonthEndMs) {
+                    cachedYearMonthInt
+                } else {
+                    try {
+                        val zdt = Instant.ofEpochMilli(timestampMs).atZone(zone)
+                        val year = zdt.year
+                        if (year in 1970..2200) {
+                            val ym = year * 100 + zdt.monthValue
+                            val startOfMonth = zdt.withDayOfMonth(1).toLocalDate().atStartOfDay(zone)
+                            cachedMonthStartMs = startOfMonth.toInstant().toEpochMilli()
+                            cachedMonthEndMs = startOfMonth.plusMonths(1).toInstant().toEpochMilli()
+                            cachedYearMonthInt = ym
+                            ym
+                        } else {
+                            0
+                        }
+                    } catch (_: DateTimeException) {
+                        0
+                    }
+                }
+
+                val bucket = if (bucketCol >= 0) c.getString(bucketCol).orEmpty().ifBlank { "Other" } else "Other"
+                val relPath = if (pathCol >= 0) c.getString(pathCol).orEmpty() else ""
+                val width = if (widthCol >= 0) c.getInt(widthCol) else 0
+                val height = if (heightCol >= 0) c.getInt(heightCol) else 0
+                val duration = if (durationCol >= 0) c.getLong(durationCol) else 0L
                 val isScreenshot = bucket.contains("screenshot", ignoreCase = true) ||
                     relPath.contains("screenshot", ignoreCase = true) ||
                     name.startsWith("Screenshot", ignoreCase = true)
 
-                results.add(
+                list.add(
                     MediaItem(
                         id = id,
                         uri = uri,
@@ -128,15 +187,22 @@ class MediaRepository(private val context: Context) {
                         width = width,
                         height = height,
                         isVideo = isVideo,
-                        yearMonthInt = MediaItem.computeYearMonthInt(timestampMs, zone),
+                        yearMonthInt = yearMonthInt,
                         isScreenshot = isScreenshot
                     )
                 )
             }
+            list
         }
 
-        // DATE_TAKEN can occasionally differ slightly from DATE_ADDED order; ensure monotonic order
-        results.sortByDescending { it.dateAddedMillis }
+        if (!isSorted) {
+            results.sortByDescending { it.dateAddedMillis }
+        }
         return results
+    }
+
+    companion object {
+        // Values <= 99_999_999_999 are Unix seconds (up to year 5138); larger values are milliseconds
+        private const val SECONDS_THRESHOLD = 99_999_999_999L
     }
 }

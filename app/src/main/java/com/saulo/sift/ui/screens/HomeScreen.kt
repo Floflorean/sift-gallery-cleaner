@@ -2,7 +2,6 @@ package com.saulo.sift.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +42,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +69,9 @@ import com.saulo.sift.ui.HomeUiState
 import com.saulo.sift.ui.icons.SiftIcons
 import com.saulo.sift.ui.theme.KeepEmerald
 import com.saulo.sift.ui.theme.TrashCoral
+
+private val BucketCardShape = RoundedCornerShape(20.dp)
+private val BucketThumbShape = RoundedCornerShape(14.dp)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,6 +89,9 @@ fun HomeScreen(
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showResetConfirm by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val bucketThumbPx = remember(density) { with(density) { 64.dp.roundToPx().coerceIn(64, 256) } }
     val filteredSizeLabel = remember(state.totalFilteredSizeBytes) {
         formatFileSize(state.totalFilteredSizeBytes)
     }
@@ -103,19 +111,23 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Sift",
                     style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "${state.filteredCount} items · $filteredSizeLabel",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -209,7 +221,7 @@ fun HomeScreen(
                             text = { Text("Reset reviewed progress") },
                             onClick = {
                                 showMenu = false
-                                onResetProgress()
+                                showResetConfirm = true
                             }
                         )
                     }
@@ -222,7 +234,11 @@ fun HomeScreen(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(MediaFilter.entries) { filter ->
+            items(
+                items = MediaFilter.entries,
+                key = { it.name },
+                contentType = { "filter_chip" }
+            ) { filter ->
                 FilterChip(
                     selected = state.selectedFilter == filter,
                     onClick = { onSelectFilter(filter) },
@@ -266,7 +282,7 @@ fun HomeScreen(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item(key = "hero") {
+                item(key = "hero", contentType = "hero") {
                     HeroSummaryCard(
                         freedBytes = state.progress.totalFreedBytes,
                         deletedCount = state.progress.totalDeletedCount,
@@ -278,7 +294,7 @@ fun HomeScreen(
                 }
 
                 if (state.buckets.isEmpty()) {
-                    item(key = "empty") {
+                    item(key = "empty", contentType = "empty") {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(22.dp),
@@ -309,20 +325,50 @@ fun HomeScreen(
                         }
                     }
                 } else {
-                    items(state.buckets, key = { it.key }) { bucket ->
+                    items(
+                        items = state.buckets,
+                        key = { it.key },
+                        contentType = { "bucket_card" }
+                    ) { bucket ->
                         BucketCard(
                             bucket = bucket,
                             isRandomMode = state.groupMode == GroupMode.RANDOM,
+                            thumbPx = bucketThumbPx,
                             onClick = { onOpenBucket(bucket) }
                         )
                     }
                 }
 
-                item(key = "bottom_spacer") {
+                item(key = "bottom_spacer", contentType = "spacer") {
                     Spacer(modifier = Modifier.height(16.dp))
                 }
             }
         }
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text("Reset reviewed progress?") },
+            text = {
+                Text("Every photo and video you previously marked as Keep will reappear as unreviewed. Your trashed stats won't be affected.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetConfirm = false
+                        onResetProgress()
+                    }
+                ) {
+                    Text("Reset", color = TrashCoral)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -336,6 +382,7 @@ private fun HeroSummaryCard(
     onQuickClean: () -> Unit
 ) {
     val freedLabel = remember(freedBytes) { formatFileSize(freedBytes) }
+    val itemWord = if (deletedCount == 1) "item" else "items"
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -359,7 +406,7 @@ private fun HeroSummaryCard(
                     color = KeepEmerald
                 )
                 Text(
-                    text = "$deletedCount items trashed · $remainingCount unreviewed in $filterLabel",
+                    text = "$deletedCount $itemWord trashed · $remainingCount unreviewed in $filterLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -384,7 +431,9 @@ private fun HeroSummaryCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "Quick Clean $filterLabel ($sortLabel)",
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -395,23 +444,27 @@ private fun HeroSummaryCard(
 private fun BucketCard(
     bucket: MediaBucket,
     isRandomMode: Boolean,
+    thumbPx: Int,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val thumbRequest = remember(bucket.coverUri, bucket.coverIsVideo) {
-        ImageRequest.Builder(context)
-            .data(bucket.coverUri)
-            .apply { if (bucket.coverIsVideo) videoFrameMillis(500L) }
-            .size(200)
-            .build()
+    val sizeLabel = remember(bucket.totalSizeBytes) { bucket.formattedSize }
+    val thumbRequest = if (!isRandomMode) {
+        remember(bucket.coverUri, bucket.coverIsVideo, thumbPx) {
+            ImageRequest.Builder(context)
+                .data(bucket.coverUri)
+                .apply { if (bucket.coverIsVideo) videoFrameMillis(500L) }
+                .size(thumbPx)
+                .build()
+        }
+    } else {
+        null
     }
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = BucketCardShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
     ) {
@@ -425,7 +478,7 @@ private fun BucketCard(
             Box(
                 modifier = Modifier
                     .size(64.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(BucketThumbShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center
             ) {
@@ -475,9 +528,9 @@ private fun BucketCard(
 
                 Text(
                     text = if (isRandomMode) {
-                        bucket.formattedSize
+                        sizeLabel
                     } else {
-                        "${bucket.remainingCount} left of ${bucket.totalCount} · ${bucket.formattedSize}"
+                        "${bucket.remainingCount} left of ${bucket.totalCount} · $sizeLabel"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

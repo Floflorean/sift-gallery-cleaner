@@ -3,6 +3,7 @@ package com.saulo.sift.ui.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -10,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,8 +34,10 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -63,7 +67,7 @@ import com.saulo.sift.model.MediaItem
 import com.saulo.sift.ui.icons.SiftIcons
 import com.saulo.sift.ui.theme.KeepEmerald
 import com.saulo.sift.ui.theme.TrashCoral
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.sign
@@ -90,7 +94,18 @@ private object SwipePhysics {
     const val EXIT_DISTANCE_MULTIPLIER = 1.35f
     const val MAX_ROTATION_DEG = 14f
     const val SNAP_BACK_DAMPING = 0.78f
+    const val MAX_EXITING_CARDS = 4
+
+    val SnapBackSpring = spring<Float>(SNAP_BACK_DAMPING, Spring.StiffnessMedium)
+    val ExitTween = tween<Float>(durationMillis = EXIT_DURATION_MS, easing = FastOutLinearInEasing)
 }
+
+private val CardBottomScrim = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))
+)
+private val CardShape = RoundedCornerShape(28.dp)
+private val StampShape = RoundedCornerShape(14.dp)
+private val PillShape = RoundedCornerShape(50)
 
 @Composable
 fun SwipeDeck(
@@ -101,6 +116,7 @@ fun SwipeDeck(
     onSwipeKeep: (MediaItem) -> Unit,
     onSwipeTrash: (MediaItem) -> Unit,
     onTapInspect: (MediaItem) -> Unit,
+    isVideoPaused: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val topItem = items.getOrNull(cursorIndex)
@@ -112,10 +128,17 @@ fun SwipeDeck(
 
     val exitingCards = remember { mutableStateListOf<ExitingCard>() }
     var exitSeq by remember { mutableLongStateOf(0L) }
+    val velocityTracker = remember { VelocityTracker() }
 
     val latestKeep by rememberUpdatedState(onSwipeKeep)
     val latestTrash by rememberUpdatedState(onSwipeTrash)
     val latestConsume by rememberUpdatedState(onTriggerConsumed)
+
+    // If Undo restores an item still flying out, remove the ghost immediately
+    LaunchedEffect(topItem?.stableKey) {
+        val activeKey = topItem?.stableKey ?: return@LaunchedEffect
+        exitingCards.removeAll { it.item.stableKey == activeKey }
+    }
 
     BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
@@ -123,38 +146,74 @@ fun SwipeDeck(
     ) {
         val cardWidthPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
         val cardHeightPx = with(density) { maxHeight.toPx().coerceAtLeast(1f) }
+        val cardW = cardWidthPx.toInt().coerceIn(320, 1440)
+        val cardH = cardHeightPx.toInt().coerceIn(320, 2160)
         val swipeThresholdPx = cardWidthPx * SwipePhysics.DISTANCE_THRESHOLD_FRACTION
         val velocityThresholdPx = with(density) { SwipePhysics.VELOCITY_THRESHOLD_DP_PER_SEC.dp.toPx() }
         val minFlickPx = with(density) { SwipePhysics.MIN_FLICK_DP.dp.toPx() }
 
-        // Prefetch next 5 cards into Coil RAM cache at exact card pixel size for zero decode stall
-        LaunchedEffect(cursorIndex, items.size, cardWidthPx, cardHeightPx) {
+        // Prefetch next 5 cards into Coil RAM cache at exact clamped card pixel size
+        LaunchedEffect(cursorIndex, items.size, cardW, cardH) {
             val loader = context.imageLoader
-            val w = cardWidthPx.toInt().coerceIn(320, 1440)
-            val h = cardHeightPx.toInt().coerceIn(320, 2160)
             for (offset in 1..5) {
                 val upcoming = items.getOrNull(cursorIndex + offset) ?: break
                 loader.enqueue(
                     ImageRequest.Builder(context)
                         .data(upcoming.uri)
-                        .size(w, h)
+                        .size(cardW, cardH)
                         .apply { if (upcoming.isVideo) videoFrameMillis(500L) }
                         .build()
                 )
             }
         }
 
-        val offsetX = remember(topItem?.stableKey) { Animatable(0f) }
-        val offsetY = remember(topItem?.stableKey) { Animatable(0f) }
+        // Draw-phase-only drag offsets (0 recompositions & 0 coroutine launches per drag frame!)
+        var offsetX by remember(topItem?.stableKey) { mutableFloatStateOf(0f) }
+        var offsetY by remember(topItem?.stableKey) { mutableFloatStateOf(0f) }
+        var snapJob by remember(topItem?.stableKey) { mutableStateOf<Job?>(null) }
+        var committedKey by remember(topItem?.stableKey) { mutableStateOf<String?>(null) }
 
-        fun commitSwipe(item: MediaItem, trigger: SwipeTrigger, velocityX: Float) {
+        fun launchSnapBack(initialVx: Float = 0f) {
+            snapJob?.cancel()
+            val startX = offsetX
+            val startY = offsetY
+            snapJob = scope.launch {
+                launch {
+                    animate(
+                        initialValue = startX,
+                        targetValue = 0f,
+                        initialVelocity = initialVx,
+                        animationSpec = SwipePhysics.SnapBackSpring
+                    ) { value, _ -> offsetX = value }
+                }
+                launch {
+                    animate(
+                        initialValue = startY,
+                        targetValue = 0f,
+                        animationSpec = SwipePhysics.SnapBackSpring
+                    ) { value, _ -> offsetY = value }
+                }
+            }
+        }
+
+        fun commitSwipe(
+            item: MediaItem,
+            trigger: SwipeTrigger,
+            velocityX: Float,
+            startX: Float = offsetX,
+            startY: Float = offsetY
+        ) {
+            if (committedKey == item.stableKey) return
+            committedKey = item.stableKey
+            snapJob?.cancel()
+
             val signDir = if (trigger == SwipeTrigger.KEEP) 1f else -1f
-            val startX = offsetX.value
-            val startY = offsetY.value
             val startRot = (startX / cardWidthPx) * SwipePhysics.MAX_ROTATION_DEG
             val targetX = signDir * cardWidthPx * SwipePhysics.EXIT_DISTANCE_MULTIPLIER
 
-            // 1. Hand off to non-blocking 115ms flyout layer
+            if (exitingCards.size >= SwipePhysics.MAX_EXITING_CARDS) {
+                exitingCards.removeAt(0)
+            }
             exitingCards.add(
                 ExitingCard(
                     token = ++exitSeq,
@@ -167,11 +226,10 @@ fun SwipeDeck(
                     trigger = trigger
                 )
             )
-            // 2. Immediately advance deck so next card & buttons are 100% live on frame 0
             if (trigger == SwipeTrigger.KEEP) latestKeep(item) else latestTrash(item)
         }
 
-        // Instant non-blocking button trigger (zero 210ms lock -> spam Keep/Trash smoothly)
+        // Instant non-blocking button trigger
         LaunchedEffect(pendingTrigger) {
             val trigger = pendingTrigger ?: return@LaunchedEffect
             latestConsume()
@@ -182,130 +240,126 @@ fun SwipeDeck(
 
         // Underlay preview card — reads offsetX ONLY inside graphicsLayer (0 recompositions!)
         if (nextItem != null) {
-            MediaCardSurface(
-                item = nextItem,
-                isActive = false,
-                cardWidthPx = cardWidthPx.toInt(),
-                cardHeightPx = cardHeightPx.toInt(),
-                onTapInspect = {},
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val dragProgress = (abs(offsetX.value) / swipeThresholdPx).coerceIn(0f, 1f)
-                        val scale = 0.94f + (0.06f * dragProgress)
-                        scaleX = scale
-                        scaleY = scale
-                        alpha = 0.72f + (0.28f * dragProgress)
-                    }
-            )
+            key(nextItem.stableKey) {
+                MediaCardSurface(
+                    item = nextItem,
+                    isActive = false,
+                    cardWidthPx = cardW,
+                    cardHeightPx = cardH,
+                    onTapInspect = {},
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val dragProgress = (abs(offsetX) / swipeThresholdPx).coerceIn(0f, 1f)
+                            val scale = 0.94f + (0.06f * dragProgress)
+                            scaleX = scale
+                            scaleY = scale
+                            alpha = 0.72f + (0.28f * dragProgress)
+                        }
+                )
+            }
         }
 
-        // Active draggable top card — zero recompositions during 120Hz drag!
+        // Active draggable top card — zero recompositions & zero coroutine churn during 120Hz drag!
         if (topItem != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        translationX = offsetX.value
-                        translationY = offsetY.value
-                        rotationZ = (offsetX.value / cardWidthPx) * SwipePhysics.MAX_ROTATION_DEG
-                    }
-                    .pointerInput(topItem.stableKey, swipeThresholdPx) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val tracker = VelocityTracker()
-                            tracker.addPosition(down.uptimeMillis, down.position)
-
-                            scope.launch {
-                                offsetX.stop()
-                                offsetY.stop()
-                            }
-
-                            val completed = horizontalDrag(down.id) { change ->
-                                change.consume()
-                                tracker.addPosition(change.uptimeMillis, change.position)
-                                val delta = change.positionChange()
-                                scope.launch {
-                                    offsetX.snapTo(offsetX.value + delta.x)
-                                    offsetY.snapTo(offsetY.value + (delta.y * 0.35f))
-                                }
-                            }
-
-                            val vx = tracker.calculateVelocity().x
-                            val dx = offsetX.value
-
-                            val fastRight = vx >= velocityThresholdPx && dx > minFlickPx
-                            val fastLeft = vx <= -velocityThresholdPx && dx < -minFlickPx
-                            val pastDist = abs(dx) >= swipeThresholdPx
-
-                            when {
-                                !completed -> {
-                                    scope.launch {
-                                        offsetX.animateTo(0f, spring(SwipePhysics.SNAP_BACK_DAMPING, Spring.StiffnessMedium))
-                                    }
-                                    scope.launch {
-                                        offsetY.animateTo(0f, spring(SwipePhysics.SNAP_BACK_DAMPING, Spring.StiffnessMedium))
-                                    }
-                                }
-                                fastRight || (pastDist && dx > 0f) -> {
-                                    commitSwipe(topItem, SwipeTrigger.KEEP, vx)
-                                }
-                                fastLeft || (pastDist && dx < 0f) -> {
-                                    commitSwipe(topItem, SwipeTrigger.TRASH, vx)
-                                }
-                                else -> {
-                                    scope.launch {
-                                        offsetX.animateTo(
-                                            targetValue = 0f,
-                                            initialVelocity = vx,
-                                            animationSpec = spring(SwipePhysics.SNAP_BACK_DAMPING, Spring.StiffnessMedium)
-                                        )
-                                    }
-                                    scope.launch {
-                                        offsetY.animateTo(
-                                            targetValue = 0f,
-                                            animationSpec = spring(SwipePhysics.SNAP_BACK_DAMPING, Spring.StiffnessMedium)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-            ) {
-                MediaCardSurface(
-                    item = topItem,
-                    isActive = true,
-                    cardWidthPx = cardWidthPx.toInt(),
-                    cardHeightPx = cardHeightPx.toInt(),
-                    onTapInspect = { onTapInspect(topItem) },
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                // KEEP directional stamp — alpha driven in graphicsLayer (0 recompositions!)
-                SwipeStampBadge(
-                    label = "KEEP",
-                    icon = Icons.Rounded.Check,
-                    color = KeepEmerald,
+            key(topItem.stableKey) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(20.dp)
-                        .graphicsLayer {
-                            alpha = (offsetX.value / swipeThresholdPx).coerceIn(0f, 1f)
-                        }
-                )
+                        .fillMaxSize()
+                        .pointerInput(topItem.stableKey, swipeThresholdPx) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                // Immediately freeze any running snap-back so re-grab never teleports
+                                snapJob?.cancel()
+                                velocityTracker.resetTracking()
+                                velocityTracker.addPosition(down.uptimeMillis, down.position)
 
-                // TRASH directional stamp — alpha driven in graphicsLayer (0 recompositions!)
-                SwipeStampBadge(
-                    label = "TRASH",
-                    icon = SiftIcons.DeleteOutline,
-                    color = TrashCoral,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(20.dp)
-                        .graphicsLayer {
-                            alpha = (-offsetX.value / swipeThresholdPx).coerceIn(0f, 1f)
+                                var dragX = offsetX
+                                var dragY = offsetY
+                                var dragged = false
+
+                                val startChange = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                                    change.consume()
+                                    dragged = true
+                                    dragX += over
+                                    offsetX = dragX
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                }
+
+                                if (startChange != null) {
+                                    val completed = horizontalDrag(startChange.id) { change ->
+                                        // Read delta BEFORE consume() — positionChange() returns Zero once consumed!
+                                        val delta = change.positionChange()
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        dragX += delta.x
+                                        dragY += delta.y * 0.35f
+                                        offsetX = dragX
+                                        offsetY = dragY
+                                    }
+
+                                    val vx = velocityTracker.calculateVelocity().x.coerceIn(-4_000f, 4_000f)
+                                    val fastRight = vx >= velocityThresholdPx && dragX > minFlickPx
+                                    val fastLeft = vx <= -velocityThresholdPx && dragX < -minFlickPx
+                                    val pastDist = abs(dragX) >= swipeThresholdPx
+
+                                    when {
+                                        !completed -> launchSnapBack(0f)
+                                        fastRight || (pastDist && dragX > 0f) -> {
+                                            commitSwipe(topItem, SwipeTrigger.KEEP, vx, dragX, dragY)
+                                        }
+                                        fastLeft || (pastDist && dragX < 0f) -> {
+                                            commitSwipe(topItem, SwipeTrigger.TRASH, vx, dragX, dragY)
+                                        }
+                                        else -> launchSnapBack(vx)
+                                    }
+                                } else if (dragged || offsetX != 0f || offsetY != 0f) {
+                                    launchSnapBack(0f)
+                                }
+                            }
                         }
-                )
+                        .graphicsLayer {
+                            translationX = offsetX
+                            translationY = offsetY
+                            rotationZ = (offsetX / cardWidthPx) * SwipePhysics.MAX_ROTATION_DEG
+                        }
+                ) {
+                    MediaCardSurface(
+                        item = topItem,
+                        isActive = !isVideoPaused,
+                        isTappable = true,
+                        cardWidthPx = cardW,
+                        cardHeightPx = cardH,
+                        onTapInspect = { onTapInspect(topItem) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    // KEEP directional stamp — alpha driven in graphicsLayer (0 recompositions!)
+                    SwipeStampBadge(
+                        label = "KEEP",
+                        icon = Icons.Rounded.Check,
+                        color = KeepEmerald,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(20.dp)
+                            .graphicsLayer {
+                                alpha = (offsetX / swipeThresholdPx).coerceIn(0f, 1f)
+                            }
+                    )
+
+                    // TRASH directional stamp — alpha driven in graphicsLayer (0 recompositions!)
+                    SwipeStampBadge(
+                        label = "TRASH",
+                        icon = SiftIcons.DeleteOutline,
+                        color = TrashCoral,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(20.dp)
+                            .graphicsLayer {
+                                alpha = (-offsetX / swipeThresholdPx).coerceIn(0f, 1f)
+                            }
+                    )
+                }
             }
         }
 
@@ -316,26 +370,20 @@ fun SwipeDeck(
                 val animAlpha = remember { Animatable(1f) }
 
                 LaunchedEffect(flying.token) {
-                    launch {
+                    val xJob = launch {
                         animX.animateTo(
                             targetValue = flying.targetX,
-                            initialVelocity = flying.velocityX,
-                            animationSpec = tween(
-                                durationMillis = SwipePhysics.EXIT_DURATION_MS,
-                                easing = FastOutLinearInEasing
-                            )
+                            animationSpec = SwipePhysics.ExitTween
                         )
                     }
-                    launch {
+                    val aJob = launch {
                         animAlpha.animateTo(
                             targetValue = 0f,
-                            animationSpec = tween(
-                                durationMillis = SwipePhysics.EXIT_DURATION_MS,
-                                easing = FastOutLinearInEasing
-                            )
+                            animationSpec = SwipePhysics.ExitTween
                         )
                     }
-                    delay(SwipePhysics.EXIT_DURATION_MS.toLong() + 20L)
+                    xJob.join()
+                    aJob.join()
                     exitingCards.removeAll { it.token == flying.token }
                 }
 
@@ -355,8 +403,8 @@ fun SwipeDeck(
                     MediaCardSurface(
                         item = flying.item,
                         isActive = false,
-                        cardWidthPx = cardWidthPx.toInt(),
-                        cardHeightPx = cardHeightPx.toInt(),
+                        cardWidthPx = cardW,
+                        cardHeightPx = cardH,
                         onTapInspect = {},
                         modifier = Modifier.fillMaxSize()
                     )
@@ -383,33 +431,46 @@ private fun MediaCardSurface(
     cardWidthPx: Int,
     cardHeightPx: Int,
     onTapInspect: () -> Unit,
+    isTappable: Boolean = isActive,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val dateLabel = remember(item.stableKey) { item.formattedDate() }
+    val sizeLabel = remember(item.stableKey) { item.formattedSize }
+    val durationLabel = remember(item.stableKey) { item.formattedDuration }
+    val subtitle = remember(item.stableKey) {
+        buildString {
+            append(item.displayName)
+            val res = item.resolutionLabel
+            if (res.isNotEmpty()) {
+                append(" · ")
+                append(res)
+            }
+        }
+    }
 
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(28.dp),
+        shape = CardShape,
         color = Color(0xFF0B0E12),
         tonalElevation = 2.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (item.isVideo && isActive) {
+            if (item.isVideo && isTappable) {
                 VideoPlayerCard(
                     uri = item.uri,
-                    durationLabel = item.formattedDuration,
-                    isActive = true,
+                    durationLabel = durationLabel,
+                    isActive = isActive,
+                    thumbWidthPx = cardWidthPx,
+                    thumbHeightPx = cardHeightPx,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                val w = cardWidthPx.coerceIn(320, 1440)
-                val h = cardHeightPx.coerceIn(320, 2160)
-                val request = remember(item.uri, item.isVideo, w, h) {
+                val request = remember(item.uri, item.isVideo, cardWidthPx, cardHeightPx) {
                     ImageRequest.Builder(context)
                         .data(item.uri)
-                        .size(w, h)
+                        .size(cardWidthPx, cardHeightPx)
                         .apply {
                             if (item.isVideo) videoFrameMillis(500L)
                         }
@@ -421,7 +482,7 @@ private fun MediaCardSurface(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable(enabled = isActive, onClick = onTapInspect)
+                        .clickable(enabled = isTappable, onClick = onTapInspect)
                 )
             }
 
@@ -430,14 +491,7 @@ private fun MediaCardSurface(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.78f)
-                            )
-                        )
-                    )
+                    .background(CardBottomScrim)
                     .padding(horizontal = 18.dp, vertical = 16.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -446,7 +500,7 @@ private fun MediaCardSurface(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MetaPill(
-                            text = item.formattedSize,
+                            text = sizeLabel,
                             accent = if (item.sizeBytes >= 25L * 1024 * 1024) TrashCoral else Color.White
                         )
                         MetaPill(
@@ -471,15 +525,6 @@ private fun MediaCardSurface(
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    val subtitle = remember(item.stableKey) {
-                        buildString {
-                            append(item.displayName)
-                            if (item.resolutionLabel.isNotEmpty()) {
-                                append(" · ")
-                                append(item.resolutionLabel)
-                            }
-                        }
-                    }
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
@@ -501,7 +546,7 @@ private fun MetaPill(
 ) {
     Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(PillShape)
             .background(Color.White.copy(alpha = 0.14f))
             .padding(horizontal = 10.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -534,7 +579,7 @@ private fun SwipeStampBadge(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
+        shape = StampShape,
         color = Color.Black.copy(alpha = 0.65f),
         border = BorderStroke(2.dp, color)
     ) {

@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -52,6 +53,7 @@ import com.saulo.sift.ui.theme.TrashCoral
 @Composable
 fun TrashReviewSheet(
     stagedItems: List<MediaItem>,
+    isSubmitting: Boolean = false,
     onRestoreItem: (MediaItem) -> Unit,
     onRestoreAll: () -> Unit,
     onConfirmTrash: () -> Unit,
@@ -59,6 +61,7 @@ fun TrashReviewSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val totalBytes = remember(stagedItems) { stagedItems.sumOf { it.sizeBytes } }
+    val totalSizeLabel = remember(totalBytes) { formatFileSize(totalBytes) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -73,24 +76,31 @@ fun TrashReviewSheet(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Review Trash (${stagedItems.size})",
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${formatFileSize(totalBytes)} ready to reclaim · tap any item to keep",
+                        text = "$totalSizeLabel ready to reclaim · tap any item to keep",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 if (stagedItems.isNotEmpty()) {
-                    TextButton(onClick = onRestoreAll) {
+                    TextButton(
+                        onClick = onRestoreAll,
+                        enabled = !isSubmitting
+                    ) {
                         Text("Restore all")
                     }
                 }
@@ -121,18 +131,24 @@ fun TrashReviewSheet(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 12.dp)
                 ) {
-                    items(stagedItems, key = { it.stableKey }) { item ->
+                    items(
+                        items = stagedItems,
+                        key = { it.stableKey },
+                        contentType = { "trash_thumb" }
+                    ) { item ->
                         TrashThumbTile(
                             item = item,
-                            onRestore = { onRestoreItem(item) }
+                            onRestore = { if (!isSubmitting) onRestoreItem(item) }
                         )
                     }
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
 
+                val itemWord = if (stagedItems.size == 1) "item" else "items"
                 Button(
                     onClick = onConfirmTrash,
+                    enabled = !isSubmitting && stagedItems.isNotEmpty(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(54.dp),
@@ -149,9 +165,11 @@ fun TrashReviewSheet(
                     )
                     Spacer(modifier = Modifier.size(8.dp))
                     Text(
-                        text = "Move ${stagedItems.size} items to Trash (${formatFileSize(totalBytes)})",
+                        text = "Move ${stagedItems.size} $itemWord to Trash ($totalSizeLabel)",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -167,6 +185,7 @@ private fun TrashThumbTile(
     onRestore: () -> Unit
 ) {
     val context = LocalContext.current
+    val sizeLabel = remember(item.stableKey) { item.formattedSize }
     val request = remember(item.uri, item.isVideo) {
         ImageRequest.Builder(context)
             .data(item.uri)
@@ -225,7 +244,7 @@ private fun TrashThumbTile(
                 )
             }
             Text(
-                text = item.formattedSize,
+                text = sizeLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White
             )

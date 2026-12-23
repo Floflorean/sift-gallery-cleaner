@@ -2,14 +2,15 @@ package com.saulo.sift.model
 
 import android.net.Uri
 import androidx.compose.runtime.Immutable
+import java.time.DateTimeException
 import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.log10
-import kotlin.math.pow
+
+private val SIZE_UNITS = arrayOf("B", "KB", "MB", "GB", "TB")
 
 @Immutable
 data class MediaItem(
@@ -28,16 +29,20 @@ data class MediaItem(
     val yearMonthInt: Int,
     val isScreenshot: Boolean
 ) {
-    val stableKey: String = "${if (isVideo) "v" else "i"}_$id"
+    val stableKey: String = if (isVideo) "v_$id" else "i_$id"
 
-    val formattedSize: String = formatFileSize(sizeBytes)
+    val formattedSize: String get() = formatFileSize(sizeBytes)
 
-    val formattedDuration: String = if (isVideo) formatDuration(durationMillis) else ""
+    val formattedDuration: String get() = if (isVideo) formatDuration(durationMillis) else ""
 
-    val resolutionLabel: String = if (width > 0 && height > 0) "$width × $height" else ""
+    val resolutionLabel: String get() = if (width > 0 && height > 0) "$width × $height" else ""
 
     fun formattedDate(zone: ZoneId = ZoneId.systemDefault()): String =
-        DISPLAY_DATE_FORMATTER.format(Instant.ofEpochMilli(dateAddedMillis).atZone(zone))
+        try {
+            DISPLAY_DATE_FORMATTER.format(Instant.ofEpochMilli(dateAddedMillis).atZone(zone))
+        } catch (_: DateTimeException) {
+            "Unknown date"
+        }
 
     companion object {
         private val DISPLAY_DATE_FORMATTER: DateTimeFormatter =
@@ -48,19 +53,29 @@ data class MediaItem(
 
         private val monthLabelCache = ConcurrentHashMap<Int, String>(96)
 
-        fun computeYearMonthInt(timestampMillis: Long, zone: ZoneId): Int {
-            val zdt = Instant.ofEpochMilli(timestampMillis).atZone(zone)
-            return zdt.year * 100 + zdt.monthValue
-        }
+        fun computeYearMonthInt(timestampMillis: Long, zone: ZoneId): Int =
+            try {
+                val zdt = Instant.ofEpochMilli(timestampMillis).atZone(zone)
+                val year = zdt.year
+                if (year in 1970..2200) year * 100 + zdt.monthValue else 0
+            } catch (_: DateTimeException) {
+                0
+            }
 
-        fun formatYearMonthLabel(yearMonthInt: Int): String =
-            monthLabelCache.getOrPut(yearMonthInt) {
+        fun formatYearMonthLabel(yearMonthInt: Int): String {
+            if (yearMonthInt <= 0) return "Unknown date"
+            return monthLabelCache.getOrPut(yearMonthInt) {
                 val year = yearMonthInt / 100
                 val month = (yearMonthInt % 100).coerceIn(1, 12)
-                YearMonth.of(year, month)
-                    .format(MONTH_LABEL_FORMATTER)
-                    .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+                try {
+                    YearMonth.of(year, month)
+                        .format(MONTH_LABEL_FORMATTER)
+                        .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+                } catch (_: DateTimeException) {
+                    "Unknown date"
+                }
             }
+        }
     }
 }
 
@@ -93,24 +108,29 @@ data class MediaBucket(
     val reviewedCount: Int,
     val totalSizeBytes: Long,
     val coverUri: Uri?,
-    val coverIsVideo: Boolean
+    val coverIsVideo: Boolean,
+    val numericSortKey: Int = 0
 ) {
     val totalCount: Int get() = items.size
     val remainingCount: Int get() = (totalCount - reviewedCount).coerceAtLeast(0)
     val isCompleted: Boolean get() = totalCount > 0 && remainingCount == 0
     val progress: Float get() = if (totalCount == 0) 0f else reviewedCount.toFloat() / totalCount.toFloat()
-    val formattedSize: String = formatFileSize(totalSizeBytes)
+    val formattedSize: String get() = formatFileSize(totalSizeBytes)
 }
 
 fun formatFileSize(bytes: Long): String {
     if (bytes <= 0L) return "0 B"
-    val units = arrayOf("B", "KB", "MB", "GB", "TB")
-    val digitGroups = (log10(bytes.toDouble()) / log10(1024.0)).toInt().coerceIn(0, units.lastIndex)
-    val value = bytes / 1024.0.pow(digitGroups.toDouble())
-    return if (digitGroups <= 1) {
-        String.format(Locale.US, "%.0f %s", value, units[digitGroups])
+    if (bytes < 1024L) return "$bytes B"
+    var value = bytes.toDouble()
+    var unitIndex = 0
+    while (value >= 1024.0 && unitIndex < SIZE_UNITS.lastIndex) {
+        value /= 1024.0
+        unitIndex++
+    }
+    return if (unitIndex <= 1) {
+        String.format(Locale.US, "%.0f %s", value, SIZE_UNITS[unitIndex])
     } else {
-        String.format(Locale.US, "%.1f %s", value, units[digitGroups])
+        String.format(Locale.US, "%.1f %s", value, SIZE_UNITS[unitIndex])
     }
 }
 

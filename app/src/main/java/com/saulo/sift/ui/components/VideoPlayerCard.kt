@@ -1,6 +1,7 @@
 package com.saulo.sift.ui.components
 
 import android.net.Uri
+import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,7 +37,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem as ExoMediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -45,6 +50,7 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.videoFrameMillis
+import com.saulo.sift.R
 import com.saulo.sift.ui.icons.SiftIcons
 import kotlinx.coroutines.delay
 
@@ -54,37 +60,49 @@ fun VideoPlayerCard(
     uri: Uri,
     durationLabel: String,
     isActive: Boolean,
+    thumbWidthPx: Int,
+    thumbHeightPx: Int,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var isMuted by remember(uri) { mutableStateOf(true) }
     var isPlaying by remember(uri) { mutableStateOf(true) }
     var readyToAttachPlayer by remember(uri) { mutableStateOf(false) }
     var firstFrameRendered by remember(uri) { mutableStateOf(false) }
+    var playbackError by remember(uri) { mutableStateOf(false) }
+
+    val currentIsActive by rememberUpdatedState(isActive)
+    val currentIsPlaying by rememberUpdatedState(isPlaying)
 
     // Debounce ExoPlayer creation by 140ms so rapid-fire swiping past videos
     // never thrashes MediaCodec and shows the prefetched Coil frame with zero black flash.
     LaunchedEffect(uri, isActive) {
         if (!isActive) {
             readyToAttachPlayer = false
+            firstFrameRendered = false
             return@LaunchedEffect
         }
         delay(140L)
-        readyToAttachPlayer = true
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            readyToAttachPlayer = true
+        }
     }
 
-    val thumbRequest = remember(uri) {
+    // Matches SwipeDeck prefetch dimensions exactly so Coil serves a warm RAM hit
+    val thumbRequest = remember(uri, thumbWidthPx, thumbHeightPx) {
         ImageRequest.Builder(context)
             .data(uri)
+            .size(thumbWidthPx, thumbHeightPx)
             .videoFrameMillis(500L)
             .build()
     }
 
     Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
         // Always render cached video-frame thumbnail underneath so frame 0 is never black
-        if (!firstFrameRendered) {
+        if (!firstFrameRendered || playbackError) {
             AsyncImage(
                 model = thumbRequest,
                 contentDescription = null,
@@ -93,7 +111,7 @@ fun VideoPlayerCard(
             )
         }
 
-        if (readyToAttachPlayer) {
+        if (readyToAttachPlayer && !playbackError) {
             val exoPlayer = remember(uri) {
                 val loadControl = DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
@@ -104,17 +122,29 @@ fun VideoPlayerCard(
                     )
                     .build()
 
-                ExoPlayer.Builder(context)
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build()
+
+                ExoPlayer.Builder(appContext)
                     .setLoadControl(loadControl)
+                    .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ true)
+                    .setHandleAudioBecomingNoisy(true)
                     .build()
                     .apply {
                         setMediaItem(ExoMediaItem.fromUri(uri))
                         repeatMode = Player.REPEAT_MODE_ONE
-                        volume = 0f
-                        playWhenReady = isActive && isPlaying
+                        volume = if (isMuted) 0f else 1f
+                        playWhenReady = currentIsActive && currentIsPlaying &&
+                            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
                         addListener(object : Player.Listener {
                             override fun onRenderedFirstFrame() {
                                 firstFrameRendered = true
+                            }
+
+                            override fun onPlayerError(error: PlaybackException) {
+                                playbackError = true
                             }
                         })
                         prepare()
@@ -133,7 +163,9 @@ fun VideoPlayerCard(
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_PAUSE -> exoPlayer.pause()
-                        Lifecycle.Event.ON_RESUME -> if (isActive && isPlaying) exoPlayer.play()
+                        Lifecycle.Event.ON_RESUME -> {
+                            if (currentIsActive && currentIsPlaying) exoPlayer.play()
+                        }
                         else -> Unit
                     }
                 }
@@ -146,7 +178,7 @@ fun VideoPlayerCard(
 
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    (LayoutInflater.from(ctx).inflate(R.layout.sift_player_view, null) as PlayerView).apply {
                         player = exoPlayer
                         useController = false
                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -161,6 +193,22 @@ fun VideoPlayerCard(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+        }
+
+        if (playbackError) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "Video preview unavailable",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White
+                )
+            }
         }
 
         // Compact floating video controls (top-right, never fights swipe gesture)
@@ -186,36 +234,38 @@ fun VideoPlayerCard(
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.62f))
-                    .clickable { isPlaying = !isPlaying },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (isPlaying) SiftIcons.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            if (!playbackError) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .clickable { isPlaying = !isPlaying },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) SiftIcons.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
 
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.62f))
-                    .clickable { isMuted = !isMuted },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = if (isMuted) SiftIcons.VolumeOff else SiftIcons.VolumeUp,
-                    contentDescription = if (isMuted) "Unmute" else "Mute",
-                    tint = Color.White,
-                    modifier = Modifier.size(19.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .clickable { isMuted = !isMuted },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) SiftIcons.VolumeOff else SiftIcons.VolumeUp,
+                        contentDescription = if (isMuted) "Unmute" else "Mute",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
             }
         }
     }

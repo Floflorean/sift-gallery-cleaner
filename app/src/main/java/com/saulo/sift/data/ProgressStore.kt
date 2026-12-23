@@ -2,9 +2,11 @@ package com.saulo.sift.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -22,7 +24,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-private val Context.siftDataStore: DataStore<Preferences> by preferencesDataStore(name = "sift_progress")
+private val Context.siftDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "sift_progress",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 data class SavedProgress(
     val keptKeys: Set<String> = emptySet(),
@@ -41,7 +46,8 @@ class ProgressStore(private val context: Context) {
     }
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mutex = Mutex()
+    private val pendingLock = Any()
+    private val diskMutex = Mutex()
     private val pendingAdds = LinkedHashSet<String>()
     private val pendingRemovals = LinkedHashSet<String>()
     private var flushJob: Job? = null
@@ -56,36 +62,46 @@ class ProgressStore(private val context: Context) {
     }
 
     fun markKeptBatched(stableKey: String) {
-        ioScope.launch {
-            val shouldFlushNow = mutex.withLock {
-                pendingRemovals.remove(stableKey)
-                pendingAdds.add(stableKey)
-                (pendingAdds.size + pendingRemovals.size) >= FLUSH_BATCH_SIZE
-            }
-            if (shouldFlushNow) {
-                flushNow()
+        val shouldFlushNow = synchronized(pendingLock) {
+            pendingRemovals.remove(stableKey)
+            pendingAdds.add(stableKey)
+            val batchFull = (pendingAdds.size + pendingRemovals.size) >= FLUSH_BATCH_SIZE
+            if (batchFull) {
+                flushJob?.cancel()
+                flushJob = null
             } else {
-                scheduleDebouncedFlush()
+                scheduleDebouncedFlushLocked()
             }
+            batchFull
+        }
+        if (shouldFlushNow) {
+            ioScope.launch { flushNow() }
         }
     }
 
     fun unmarkKeptBatched(stableKey: String) {
-        ioScope.launch {
-            val shouldFlushNow = mutex.withLock {
-                pendingAdds.remove(stableKey)
-                pendingRemovals.add(stableKey)
-                (pendingAdds.size + pendingRemovals.size) >= FLUSH_BATCH_SIZE
-            }
-            if (shouldFlushNow) {
-                flushNow()
+        val shouldFlushNow = synchronized(pendingLock) {
+            pendingAdds.remove(stableKey)
+            pendingRemovals.add(stableKey)
+            val batchFull = (pendingAdds.size + pendingRemovals.size) >= FLUSH_BATCH_SIZE
+            if (batchFull) {
+                flushJob?.cancel()
+                flushJob = null
             } else {
-                scheduleDebouncedFlush()
+                scheduleDebouncedFlushLocked()
             }
+            batchFull
+        }
+        if (shouldFlushNow) {
+            ioScope.launch { flushNow() }
         }
     }
 
-    private fun scheduleDebouncedFlush() {
+    fun flushAsync() {
+        ioScope.launch { flushNow() }
+    }
+
+    private fun scheduleDebouncedFlushLocked() {
         flushJob?.cancel()
         flushJob = ioScope.launch {
             delay(DEBOUNCE_MS)
@@ -93,30 +109,82 @@ class ProgressStore(private val context: Context) {
         }
     }
 
-    suspend fun flushNow() = withContext(NonCancellable + Dispatchers.IO) {
-        val (adds, removals) = mutex.withLock {
-            if (pendingAdds.isEmpty() && pendingRemovals.isEmpty()) return@withContext
-            val a = ArrayList(pendingAdds)
-            val r = ArrayList(pendingRemovals)
-            pendingAdds.clear()
-            pendingRemovals.clear()
-            a to r
-        }
-        context.siftDataStore.edit { prefs ->
-            val current = prefs[Keys.KEPT_KEYS] ?: emptySet()
-            prefs[Keys.KEPT_KEYS] = (current - removals.toSet()) + adds
+    private fun drainPendingLocked(): Pair<LinkedHashSet<String>, LinkedHashSet<String>>? {
+        if (pendingAdds.isEmpty() && pendingRemovals.isEmpty()) return null
+        val adds = LinkedHashSet(pendingAdds)
+        val removals = LinkedHashSet(pendingRemovals)
+        pendingAdds.clear()
+        pendingRemovals.clear()
+        return adds to removals
+    }
+
+    private fun restorePendingOnFailure(
+        adds: Set<String>,
+        removals: Set<String>
+    ) {
+        synchronized(pendingLock) {
+            for (k in adds) {
+                if (k !in pendingRemovals) pendingAdds.add(k)
+            }
+            for (k in removals) {
+                if (k !in pendingAdds) pendingRemovals.add(k)
+            }
         }
     }
 
-    suspend fun recordDeletion(deletedKeys: Collection<String>, freedBytes: Long) {
-        flushNow()
-        context.siftDataStore.edit { prefs ->
-            val currentKept = prefs[Keys.KEPT_KEYS] ?: emptySet()
-            prefs[Keys.KEPT_KEYS] = currentKept - deletedKeys.toSet()
-            prefs[Keys.TOTAL_FREED_BYTES] = (prefs[Keys.TOTAL_FREED_BYTES] ?: 0L) + freedBytes
-            prefs[Keys.TOTAL_DELETED_COUNT] = (prefs[Keys.TOTAL_DELETED_COUNT] ?: 0) + deletedKeys.size
+    suspend fun flushNow() = withContext(NonCancellable + Dispatchers.IO) {
+        diskMutex.withLock {
+            val drained = synchronized(pendingLock) { drainPendingLocked() } ?: return@withContext
+            val (adds, removals) = drained
+            try {
+                context.siftDataStore.edit { prefs ->
+                    val current = prefs[Keys.KEPT_KEYS] ?: emptySet()
+                    val updated = LinkedHashSet(current)
+                    var changed = false
+                    if (removals.isNotEmpty() && updated.removeAll(removals)) changed = true
+                    if (adds.isNotEmpty() && updated.addAll(adds)) changed = true
+                    if (changed) {
+                        prefs[Keys.KEPT_KEYS] = updated
+                    }
+                }
+            } catch (t: Throwable) {
+                restorePendingOnFailure(adds, removals)
+                throw t
+            }
         }
     }
+
+    suspend fun recordDeletion(deletedKeys: Collection<String>, freedBytes: Long) =
+        withContext(NonCancellable + Dispatchers.IO) {
+            diskMutex.withLock {
+                val drained = synchronized(pendingLock) {
+                    flushJob?.cancel()
+                    flushJob = null
+                    drainPendingLocked()
+                }
+                val deletedSet = if (deletedKeys is Set<String>) deletedKeys else deletedKeys.toHashSet()
+                try {
+                    context.siftDataStore.edit { prefs ->
+                        val current = prefs[Keys.KEPT_KEYS] ?: emptySet()
+                        val updated = LinkedHashSet(current)
+                        if (drained != null) {
+                            val (adds, removals) = drained
+                            if (removals.isNotEmpty()) updated.removeAll(removals)
+                            if (adds.isNotEmpty()) updated.addAll(adds)
+                        }
+                        if (deletedSet.isNotEmpty()) updated.removeAll(deletedSet)
+                        prefs[Keys.KEPT_KEYS] = updated
+                        prefs[Keys.TOTAL_FREED_BYTES] = (prefs[Keys.TOTAL_FREED_BYTES] ?: 0L) + freedBytes
+                        prefs[Keys.TOTAL_DELETED_COUNT] = (prefs[Keys.TOTAL_DELETED_COUNT] ?: 0) + deletedKeys.size
+                    }
+                } catch (t: Throwable) {
+                    if (drained != null) {
+                        restorePendingOnFailure(drained.first, drained.second)
+                    }
+                    throw t
+                }
+            }
+        }
 
     suspend fun setHideCompleted(hide: Boolean) {
         context.siftDataStore.edit { prefs ->
@@ -124,13 +192,17 @@ class ProgressStore(private val context: Context) {
         }
     }
 
-    suspend fun resetReviewedProgress() {
-        mutex.withLock {
-            pendingAdds.clear()
-            pendingRemovals.clear()
-        }
-        context.siftDataStore.edit { prefs ->
-            prefs[Keys.KEPT_KEYS] = emptySet()
+    suspend fun resetReviewedProgress() = withContext(NonCancellable + Dispatchers.IO) {
+        diskMutex.withLock {
+            synchronized(pendingLock) {
+                flushJob?.cancel()
+                flushJob = null
+                pendingAdds.clear()
+                pendingRemovals.clear()
+            }
+            context.siftDataStore.edit { prefs ->
+                prefs[Keys.KEPT_KEYS] = emptySet()
+            }
         }
     }
 
