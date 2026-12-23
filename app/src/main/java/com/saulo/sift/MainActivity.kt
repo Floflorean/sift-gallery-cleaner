@@ -27,15 +27,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,9 +43,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.saulo.sift.model.MediaItem
 import com.saulo.sift.ui.GalleryViewModel
 import com.saulo.sift.ui.components.TrashReviewSheet
+import com.saulo.sift.ui.icons.SiftIcons
 import com.saulo.sift.ui.screens.DeckScreen
 import com.saulo.sift.ui.screens.HomeScreen
 import com.saulo.sift.ui.theme.SiftTheme
@@ -68,12 +67,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        viewModel.flushPendingProgress()
+        super.onStop()
+    }
+
     @Composable
     private fun SiftAppRoot() {
-        val state by viewModel.uiState.collectAsState()
+        val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
+        val deckState by viewModel.deckUiState.collectAsStateWithLifecycle()
         var hasPermission by remember { mutableStateOf(checkMediaPermissions()) }
         var showTrashSheet by remember { mutableStateOf(false) }
-        var pendingTrashItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+
+        // Chunked trash queue to stay safely under Android's 1 MB Binder IPC limit
+        var remainingTrashBatches by remember { mutableStateOf<List<List<MediaItem>>>(emptyList()) }
+        var activeTrashBatch by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
 
         val permissionLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -84,21 +92,43 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        lateinit var launchNextTrashBatch: (List<List<MediaItem>>) -> Unit
+
         val trashIntentLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.StartIntentSenderForResult()
         ) { result ->
             if (result.resultCode == Activity.RESULT_OK) {
-                val confirmed = pendingTrashItems
-                pendingTrashItems = emptyList()
-                viewModel.onTrashConfirmed(confirmed)
-                showTrashSheet = false
-                Toast.makeText(
-                    this,
-                    "Moved ${confirmed.size} item(s) to Trash",
-                    Toast.LENGTH_SHORT
-                ).show()
+                val confirmed = activeTrashBatch
+                activeTrashBatch = emptyList()
+                if (confirmed.isNotEmpty()) {
+                    viewModel.onTrashConfirmed(confirmed)
+                }
+                if (remainingTrashBatches.isNotEmpty()) {
+                    launchNextTrashBatch(remainingTrashBatches)
+                } else {
+                    showTrashSheet = false
+                    Toast.makeText(
+                        this,
+                        "Moved items to Trash",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             } else {
-                pendingTrashItems = emptyList()
+                activeTrashBatch = emptyList()
+                remainingTrashBatches = emptyList()
+            }
+        }
+
+        launchNextTrashBatch = { batches ->
+            val batch = batches.firstOrNull()
+            if (batch != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                activeTrashBatch = batch
+                remainingTrashBatches = batches.drop(1)
+                val uris = batch.map { it.uri }
+                val pendingIntent = MediaStore.createTrashRequest(contentResolver, uris, true)
+                trashIntentLauncher.launch(
+                    IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                )
             }
         }
 
@@ -117,7 +147,7 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val activeSession = state.activeSession
+        val activeSession = deckState.session
         BackHandler(enabled = activeSession != null) {
             viewModel.closeDeck()
         }
@@ -125,10 +155,10 @@ class MainActivity : ComponentActivity() {
         if (activeSession != null) {
             DeckScreen(
                 session = activeSession,
-                sortOrder = state.sortOrder,
-                stagedTrashCount = state.stagedTrash.size,
-                stagedTrashBytes = state.stagedTrashBytes,
-                canUndo = state.canUndo,
+                sortOrder = deckState.sortOrder,
+                stagedTrashCount = deckState.stagedTrashCount,
+                stagedTrashBytes = deckState.stagedTrashBytes,
+                canUndo = deckState.canUndo,
                 onBack = { viewModel.closeDeck() },
                 onSelectSortOrder = { viewModel.selectSortOrder(it) },
                 onSwipeKeep = { viewModel.swipeKeep(it) },
@@ -139,7 +169,7 @@ class MainActivity : ComponentActivity() {
             )
         } else {
             HomeScreen(
-                state = state,
+                state = homeState,
                 onSelectFilter = { viewModel.selectFilter(it) },
                 onSelectGroupMode = { viewModel.selectGroupMode(it) },
                 onSelectSortOrder = { viewModel.selectSortOrder(it) },
@@ -154,23 +184,19 @@ class MainActivity : ComponentActivity() {
 
         if (showTrashSheet) {
             TrashReviewSheet(
-                stagedItems = state.stagedTrash,
+                stagedItems = homeState.stagedTrash,
                 onRestoreItem = { viewModel.restoreFromTrash(it) },
                 onRestoreAll = {
                     viewModel.clearTrashTray()
                     showTrashSheet = false
                 },
                 onConfirmTrash = {
-                    val itemsToTrash = state.stagedTrash
+                    val itemsToTrash = homeState.stagedTrash
                     if (itemsToTrash.isEmpty()) return@TrashReviewSheet
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val uris = itemsToTrash.map { it.uri }
-                        val pendingIntent = MediaStore.createTrashRequest(contentResolver, uris, true)
-                        pendingTrashItems = itemsToTrash
-                        trashIntentLauncher.launch(
-                            IntentSenderRequest.Builder(pendingIntent.intentSender).build()
-                        )
+                        val batches = itemsToTrash.chunked(TRASH_BATCH_SIZE)
+                        launchNextTrashBatch(batches)
                     } else {
                         // Android 10 fallback
                         val deleted = mutableListOf<MediaItem>()
@@ -180,7 +206,7 @@ class MainActivity : ComponentActivity() {
                                     deleted.add(item)
                                 }
                             } catch (rse: RecoverableSecurityException) {
-                                pendingTrashItems = listOf(item)
+                                activeTrashBatch = listOf(item)
                                 trashIntentLauncher.launch(
                                     IntentSenderRequest.Builder(rse.userAction.actionIntent.intentSender).build()
                                 )
@@ -199,29 +225,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requiredMediaPermissions(): Array<String> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
                 Manifest.permission.READ_MEDIA_VIDEO
             )
-        } else {
-            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
 
     private fun checkMediaPermissions(): Boolean {
         val perms = requiredMediaPermissions()
-        val hasStandard = perms.any {
+        return perms.any {
             ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
         }
-        val hasPartial = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            false
-        }
-        return hasStandard || hasPartial
     }
 
     private fun shareMediaItem(item: MediaItem) {
@@ -231,6 +252,10 @@ class MainActivity : ComponentActivity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(Intent.createChooser(shareIntent, "Share media"))
+    }
+
+    companion object {
+        private const val TRASH_BATCH_SIZE = 100
     }
 }
 
@@ -247,7 +272,7 @@ private fun PermissionOnboardingScreen(
         verticalArrangement = Arrangement.Center
     ) {
         Icon(
-            imageVector = Icons.Rounded.PhotoLibrary,
+            imageVector = SiftIcons.PhotoLibrary,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(64.dp)

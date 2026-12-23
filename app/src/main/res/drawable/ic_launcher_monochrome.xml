@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Single-color Material You monochrome silhouette inside 66dp safe zone -->
+    <!-- Back tilted photo card outline -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.55"
+        android:pathData="M31,37 L63,31 C65.8,30.5 68.5,32.3 69,35.1 L73,57 L68,57 L64.5,36.8 C64.3,35.6 63.1,34.8 61.9,35 L32.2,40.5 C31,40.7 30.2,41.9 30.4,43.1 L34.2,64.8 C34.4,66 35.6,66.8 36.8,66.6 L40,66 L40,71 L35.8,71.8 C33,72.3 30.3,70.5 29.8,67.7 L25.6,43.1 C25.1,40.3 27,37.5 31,37 Z" />
+    <!-- Front photo card with minimalist mountain cutout -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M41,42 L74,45.5 C76.8,45.8 78.8,48.3 78.5,51.1 L75.5,76.5 C75.2,79.3 72.7,81.3 69.9,81 L36.9,77.5 C34.1,77.2 32.1,74.7 32.4,71.9 L35.4,46.5 C35.7,43.7 38.2,41.7 41,42 Z M64,53 A4.2,4.2 0 1,0 64,61.4 A4.2,4.2 0 1,0 64,53 Z M38,72.2 L70.2,75.6 L71.2,67.5 C64,66.5 59,61 52,58.5 C46,56.5 41.5,58 39.2,60.5 Z" />
+    <!-- Top-right 4-point sparkle -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M77,29 L78.6,33.4 L83,35 L78.6,36.6 L77,41 L75.4,36.6 L71,35 L75.4,33.4 Z" />
+</vector>

@@ -21,10 +21,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Restore
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,6 +45,7 @@ import coil.request.ImageRequest
 import coil.request.videoFrameMillis
 import com.saulo.sift.model.MediaItem
 import com.saulo.sift.model.formatFileSize
+import com.saulo.sift.ui.icons.SiftIcons
 import com.saulo.sift.ui.theme.TrashCoral
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -146,7 +143,7 @@ fun TrashReviewSheet(
                     )
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
+                        imageVector = SiftIcons.DeleteOutline,
                         contentDescription = null,
                         modifier = Modifier.size(20.dp)
                     )
@@ -192,7 +189,6 @@ private fun TrashThumbTile(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Restore badge top-right
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -203,14 +199,13 @@ private fun TrashThumbTile(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Rounded.Restore,
+                imageVector = SiftIcons.Restore,
                 contentDescription = "Keep item",
                 tint = Color.White,
                 modifier = Modifier.size(16.dp)
             )
         }
 
-        // Size & video tag bottom-left
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -223,7 +218,7 @@ private fun TrashThumbTile(
         ) {
             if (item.isVideo) {
                 Icon(
-                    imageVector = Icons.Rounded.Videocam,
+                    imageVector = SiftIcons.Videocam,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(11.dp)

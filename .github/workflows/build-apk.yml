@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,13 +27,25 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Build Optimized Release APK
+        run: gradle assembleRelease --stacktrace --build-cache --configuration-cache
+
+      - name: Prepare raw Sift.apk
+        run: cp app/build/outputs/apk/release/app-release.apk Sift.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Sift-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Sift-apk
+          path: Sift.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish rolling GitHub Release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Sift Build
+          body: "Automated R8-optimized release build from `${{ github.sha }}`. Tap `Sift.apk` below to download directly on Android."
+          files: Sift.apk

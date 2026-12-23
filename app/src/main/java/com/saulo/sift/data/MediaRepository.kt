@@ -6,17 +6,39 @@ import android.os.Build
 import android.provider.MediaStore
 import com.saulo.sift.model.MediaItem
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import java.time.ZoneId
 
 class MediaRepository(private val context: Context) {
 
-    suspend fun loadAllMedia(): List<MediaItem> = withContext(Dispatchers.IO) {
-        val images = queryMedia(isVideo = false)
-        val videos = queryMedia(isVideo = true)
-        (images + videos).sortedByDescending { it.dateAddedMillis }
+    suspend fun loadAllMedia(zone: ZoneId = ZoneId.systemDefault()): List<MediaItem> =
+        coroutineScope {
+            val imagesDeferred = async(Dispatchers.IO) { queryMedia(isVideo = false, zone = zone) }
+            val videosDeferred = async(Dispatchers.IO) { queryMedia(isVideo = true, zone = zone) }
+            mergeDescendingByDate(imagesDeferred.await(), videosDeferred.await())
+        }
+
+    private fun mergeDescendingByDate(
+        a: List<MediaItem>,
+        b: List<MediaItem>
+    ): List<MediaItem> {
+        val result = ArrayList<MediaItem>(a.size + b.size)
+        var i = 0
+        var j = 0
+        while (i < a.size && j < b.size) {
+            if (a[i].dateAddedMillis >= b[j].dateAddedMillis) {
+                result.add(a[i++])
+            } else {
+                result.add(b[j++])
+            }
+        }
+        while (i < a.size) result.add(a[i++])
+        while (j < b.size) result.add(b[j++])
+        return result
     }
 
-    private fun queryMedia(isVideo: Boolean): List<MediaItem> {
+    private fun queryMedia(isVideo: Boolean, zone: ZoneId): List<MediaItem> {
         val collection = if (isVideo) {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         } else {
@@ -49,7 +71,7 @@ class MediaRepository(private val context: Context) {
         val selection = selectionParts.joinToString(" AND ")
         val sortOrder = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
 
-        val results = mutableListOf<MediaItem>()
+        val results = ArrayList<MediaItem>(256)
 
         context.contentResolver.query(
             collection,
@@ -88,6 +110,9 @@ class MediaRepository(private val context: Context) {
                 val width = if (widthCol >= 0) cursor.getInt(widthCol) else 0
                 val height = if (heightCol >= 0) cursor.getInt(heightCol) else 0
                 val duration = if (durationCol >= 0) cursor.getLong(durationCol) else 0L
+                val isScreenshot = bucket.contains("screenshot", ignoreCase = true) ||
+                    relPath.contains("screenshot", ignoreCase = true) ||
+                    name.startsWith("Screenshot", ignoreCase = true)
 
                 results.add(
                     MediaItem(
@@ -102,12 +127,16 @@ class MediaRepository(private val context: Context) {
                         relativePath = relPath,
                         width = width,
                         height = height,
-                        isVideo = isVideo
+                        isVideo = isVideo,
+                        yearMonthInt = MediaItem.computeYearMonthInt(timestampMs, zone),
+                        isScreenshot = isScreenshot
                     )
                 )
             }
         }
 
+        // DATE_TAKEN can occasionally differ slightly from DATE_ADDED order; ensure monotonic order
+        results.sortByDescending { it.dateAddedMillis }
         return results
     }
 }

@@ -1,12 +1,17 @@
 package com.saulo.sift.model
 
 import android.net.Uri
-import java.text.SimpleDateFormat
-import java.util.Date
+import androidx.compose.runtime.Immutable
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.log10
 import kotlin.math.pow
 
+@Immutable
 data class MediaItem(
     val id: Long,
     val uri: Uri,
@@ -19,38 +24,43 @@ data class MediaItem(
     val relativePath: String,
     val width: Int,
     val height: Int,
-    val isVideo: Boolean
-) {
-    val stableKey: String get() = "${if (isVideo) "v" else "i"}_$id"
-
+    val isVideo: Boolean,
+    val yearMonthInt: Int,
     val isScreenshot: Boolean
-        get() = bucketName.contains("screenshot", ignoreCase = true) ||
-            relativePath.contains("screenshot", ignoreCase = true) ||
-            displayName.startsWith("Screenshot", ignoreCase = true)
+) {
+    val stableKey: String = "${if (isVideo) "v" else "i"}_$id"
 
-    val monthKey: String
-        get() = monthKeyFormat.format(Date(dateAddedMillis))
+    val formattedSize: String = formatFileSize(sizeBytes)
 
-    val monthLabel: String
-        get() = monthLabelFormat.format(Date(dateAddedMillis))
-            .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+    val formattedDuration: String = if (isVideo) formatDuration(durationMillis) else ""
 
-    val formattedDate: String
-        get() = fullDateFormat.format(Date(dateAddedMillis))
+    val resolutionLabel: String = if (width > 0 && height > 0) "$width × $height" else ""
 
-    val formattedSize: String
-        get() = formatFileSize(sizeBytes)
-
-    val formattedDuration: String
-        get() = formatDuration(durationMillis)
-
-    val resolutionLabel: String
-        get() = if (width > 0 && height > 0) "${width} × ${height}" else ""
+    fun formattedDate(zone: ZoneId = ZoneId.systemDefault()): String =
+        DISPLAY_DATE_FORMATTER.format(Instant.ofEpochMilli(dateAddedMillis).atZone(zone))
 
     companion object {
-        private val monthKeyFormat = SimpleDateFormat("yyyy-MM", Locale.US)
-        private val monthLabelFormat = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
-        private val fullDateFormat = SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault())
+        private val DISPLAY_DATE_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("MMM d, yyyy · HH:mm", Locale.getDefault())
+
+        private val MONTH_LABEL_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("MMMM yyyy", Locale.getDefault())
+
+        private val monthLabelCache = ConcurrentHashMap<Int, String>(96)
+
+        fun computeYearMonthInt(timestampMillis: Long, zone: ZoneId): Int {
+            val zdt = Instant.ofEpochMilli(timestampMillis).atZone(zone)
+            return zdt.year * 100 + zdt.monthValue
+        }
+
+        fun formatYearMonthLabel(yearMonthInt: Int): String =
+            monthLabelCache.getOrPut(yearMonthInt) {
+                val year = yearMonthInt / 100
+                val month = (yearMonthInt % 100).coerceIn(1, 12)
+                YearMonth.of(year, month)
+                    .format(MONTH_LABEL_FORMATTER)
+                    .replaceFirstChar { it.titlecase(Locale.getDefault()) }
+            }
     }
 }
 
@@ -75,18 +85,21 @@ enum class SortOrder(val label: String) {
     LARGEST("Largest")
 }
 
+@Immutable
 data class MediaBucket(
     val key: String,
     val title: String,
     val items: List<MediaItem>,
     val reviewedCount: Int,
     val totalSizeBytes: Long,
-    val coverUri: Uri?
+    val coverUri: Uri?,
+    val coverIsVideo: Boolean
 ) {
     val totalCount: Int get() = items.size
     val remainingCount: Int get() = (totalCount - reviewedCount).coerceAtLeast(0)
     val isCompleted: Boolean get() = totalCount > 0 && remainingCount == 0
     val progress: Float get() = if (totalCount == 0) 0f else reviewedCount.toFloat() / totalCount.toFloat()
+    val formattedSize: String = formatFileSize(totalSizeBytes)
 }
 
 fun formatFileSize(bytes: Long): String {

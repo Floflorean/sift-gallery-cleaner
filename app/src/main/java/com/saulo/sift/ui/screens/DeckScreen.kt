@@ -19,13 +19,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -40,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,6 +61,7 @@ import com.saulo.sift.model.formatFileSize
 import com.saulo.sift.ui.DeckSession
 import com.saulo.sift.ui.components.SwipeDeck
 import com.saulo.sift.ui.components.SwipeTrigger
+import com.saulo.sift.ui.icons.SiftIcons
 import com.saulo.sift.ui.theme.KeepEmerald
 import com.saulo.sift.ui.theme.TrashCoral
 
@@ -82,10 +81,12 @@ fun DeckScreen(
     onOpenTrashSheet: () -> Unit
 ) {
     var pendingTrigger by remember { mutableStateOf<Pair<Long, SwipeTrigger>?>(null) }
+    var triggerSeq by remember { mutableLongStateOf(0L) }
     var inspectItem by remember { mutableStateOf<MediaItem?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val topItem = session.queue.firstOrNull()
+    val topItem = session.headItem
+    val trashSizeLabel = remember(stagedTrashBytes) { formatFileSize(stagedTrashBytes) }
 
     Column(
         modifier = Modifier
@@ -123,7 +124,7 @@ fun DeckScreen(
 
             Box {
                 IconButton(onClick = { showSortMenu = true }) {
-                    Icon(Icons.Rounded.Sort, contentDescription = "Sort deck")
+                    Icon(SiftIcons.Sort, contentDescription = "Sort deck")
                 }
                 DropdownMenu(
                     expanded = showSortMenu,
@@ -159,13 +160,13 @@ fun DeckScreen(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
+                        imageVector = SiftIcons.DeleteOutline,
                         contentDescription = "Review Trash",
                         tint = if (stagedTrashCount > 0) TrashCoral else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = if (stagedTrashCount > 0) "$stagedTrashCount · ${formatFileSize(stagedTrashBytes)}" else "0",
+                        text = if (stagedTrashCount > 0) "$stagedTrashCount · $trashSizeLabel" else "0",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = if (stagedTrashCount > 0) TrashCoral else MaterialTheme.colorScheme.onSurfaceVariant
@@ -195,7 +196,7 @@ fun DeckScreen(
                 .padding(horizontal = 16.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (session.queue.isEmpty()) {
+            if (session.isEmpty) {
                 DeckCompletedState(
                     stagedTrashCount = stagedTrashCount,
                     stagedTrashBytes = stagedTrashBytes,
@@ -205,6 +206,7 @@ fun DeckScreen(
             } else {
                 SwipeDeck(
                     items = session.queue,
+                    cursorIndex = session.cursorIndex,
                     pendingTrigger = pendingTrigger,
                     onTriggerConsumed = { pendingTrigger = null },
                     onSwipeKeep = onSwipeKeep,
@@ -215,7 +217,7 @@ fun DeckScreen(
             }
         }
 
-        // Bottom ergonomic thumb dock
+        // Bottom ergonomic thumb dock (zero button lock -> rapid-fire Keep/Trash taps work instantly!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -228,13 +230,13 @@ fun DeckScreen(
                 enabled = canUndo,
                 modifier = Modifier.size(50.dp)
             ) {
-                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = "Undo")
+                Icon(SiftIcons.Undo, contentDescription = "Undo")
             }
 
             FilledTonalIconButton(
                 onClick = {
-                    if (topItem != null && pendingTrigger == null) {
-                        pendingTrigger = System.nanoTime() to SwipeTrigger.TRASH
+                    if (topItem != null) {
+                        pendingTrigger = (++triggerSeq) to SwipeTrigger.TRASH
                     }
                 },
                 enabled = topItem != null,
@@ -245,7 +247,7 @@ fun DeckScreen(
                 )
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
+                    imageVector = SiftIcons.DeleteOutline,
                     contentDescription = "Trash",
                     modifier = Modifier.size(30.dp)
                 )
@@ -253,8 +255,8 @@ fun DeckScreen(
 
             FilledTonalIconButton(
                 onClick = {
-                    if (topItem != null && pendingTrigger == null) {
-                        pendingTrigger = System.nanoTime() to SwipeTrigger.KEEP
+                    if (topItem != null) {
+                        pendingTrigger = (++triggerSeq) to SwipeTrigger.KEEP
                     }
                 },
                 enabled = topItem != null,

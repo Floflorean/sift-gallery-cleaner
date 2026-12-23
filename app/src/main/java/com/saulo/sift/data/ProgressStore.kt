@@ -9,8 +9,18 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 private val Context.siftDataStore: DataStore<Preferences> by preferencesDataStore(name = "sift_progress")
 
@@ -30,6 +40,12 @@ class ProgressStore(private val context: Context) {
         val HIDE_COMPLETED = booleanPreferencesKey("hide_completed")
     }
 
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mutex = Mutex()
+    private val pendingAdds = LinkedHashSet<String>()
+    private val pendingRemovals = LinkedHashSet<String>()
+    private var flushJob: Job? = null
+
     val progressFlow: Flow<SavedProgress> = context.siftDataStore.data.map { prefs ->
         SavedProgress(
             keptKeys = prefs[Keys.KEPT_KEYS] ?: emptySet(),
@@ -39,21 +55,61 @@ class ProgressStore(private val context: Context) {
         )
     }
 
-    suspend fun markKept(stableKey: String) {
-        context.siftDataStore.edit { prefs ->
-            val current = prefs[Keys.KEPT_KEYS] ?: emptySet()
-            prefs[Keys.KEPT_KEYS] = current + stableKey
+    fun markKeptBatched(stableKey: String) {
+        ioScope.launch {
+            val shouldFlushNow = mutex.withLock {
+                pendingRemovals.remove(stableKey)
+                pendingAdds.add(stableKey)
+                (pendingAdds.size + pendingRemovals.size) >= FLUSH_BATCH_SIZE
+            }
+            if (shouldFlushNow) {
+                flushNow()
+            } else {
+                scheduleDebouncedFlush()
+            }
         }
     }
 
-    suspend fun unmarkKept(stableKey: String) {
+    fun unmarkKeptBatched(stableKey: String) {
+        ioScope.launch {
+            val shouldFlushNow = mutex.withLock {
+                pendingAdds.remove(stableKey)
+                pendingRemovals.add(stableKey)
+                (pendingAdds.size + pendingRemovals.size) >= FLUSH_BATCH_SIZE
+            }
+            if (shouldFlushNow) {
+                flushNow()
+            } else {
+                scheduleDebouncedFlush()
+            }
+        }
+    }
+
+    private fun scheduleDebouncedFlush() {
+        flushJob?.cancel()
+        flushJob = ioScope.launch {
+            delay(DEBOUNCE_MS)
+            flushNow()
+        }
+    }
+
+    suspend fun flushNow() = withContext(NonCancellable + Dispatchers.IO) {
+        val (adds, removals) = mutex.withLock {
+            if (pendingAdds.isEmpty() && pendingRemovals.isEmpty()) return@withContext
+            val a = ArrayList(pendingAdds)
+            val r = ArrayList(pendingRemovals)
+            pendingAdds.clear()
+            pendingRemovals.clear()
+            a to r
+        }
         context.siftDataStore.edit { prefs ->
             val current = prefs[Keys.KEPT_KEYS] ?: emptySet()
-            prefs[Keys.KEPT_KEYS] = current - stableKey
+            prefs[Keys.KEPT_KEYS] = (current - removals.toSet()) + adds
         }
     }
 
     suspend fun recordDeletion(deletedKeys: Collection<String>, freedBytes: Long) {
+        flushNow()
         context.siftDataStore.edit { prefs ->
             val currentKept = prefs[Keys.KEPT_KEYS] ?: emptySet()
             prefs[Keys.KEPT_KEYS] = currentKept - deletedKeys.toSet()
@@ -69,8 +125,17 @@ class ProgressStore(private val context: Context) {
     }
 
     suspend fun resetReviewedProgress() {
+        mutex.withLock {
+            pendingAdds.clear()
+            pendingRemovals.clear()
+        }
         context.siftDataStore.edit { prefs ->
             prefs[Keys.KEPT_KEYS] = emptySet()
         }
+    }
+
+    companion object {
+        private const val FLUSH_BATCH_SIZE = 20
+        private const val DEBOUNCE_MS = 750L
     }
 }

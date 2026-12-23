@@ -23,15 +23,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Shuffle
-import androidx.compose.material.icons.rounded.Sort
-import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,7 +50,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -70,14 +63,15 @@ import com.saulo.sift.model.MediaBucket
 import com.saulo.sift.model.MediaFilter
 import com.saulo.sift.model.SortOrder
 import com.saulo.sift.model.formatFileSize
-import com.saulo.sift.ui.GalleryUiState
+import com.saulo.sift.ui.HomeUiState
+import com.saulo.sift.ui.icons.SiftIcons
 import com.saulo.sift.ui.theme.KeepEmerald
 import com.saulo.sift.ui.theme.TrashCoral
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    state: GalleryUiState,
+    state: HomeUiState,
     onSelectFilter: (MediaFilter) -> Unit,
     onSelectGroupMode: (GroupMode) -> Unit,
     onSelectSortOrder: (SortOrder) -> Unit,
@@ -90,6 +84,12 @@ fun HomeScreen(
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    val filteredSizeLabel = remember(state.totalFilteredSizeBytes) {
+        formatFileSize(state.totalFilteredSizeBytes)
+    }
+    val trashSizeLabel = remember(state.stagedTrashBytes) {
+        formatFileSize(state.stagedTrashBytes)
+    }
 
     Column(
         modifier = Modifier
@@ -113,7 +113,7 @@ fun HomeScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "${state.filteredMedia.size} items · ${formatFileSize(state.totalFilteredSizeBytes)}",
+                    text = "${state.filteredCount} items · $filteredSizeLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -136,13 +136,13 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
+                                imageVector = SiftIcons.DeleteOutline,
                                 contentDescription = "Trash Tray",
                                 tint = TrashCoral,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "${state.stagedTrash.size} · ${formatFileSize(state.stagedTrashBytes)}",
+                                text = "${state.stagedTrash.size} · $trashSizeLabel",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = TrashCoral
@@ -153,7 +153,7 @@ fun HomeScreen(
 
                 Box {
                     IconButton(onClick = { showSortMenu = true }) {
-                        Icon(Icons.Rounded.Sort, contentDescription = "Sort order")
+                        Icon(SiftIcons.Sort, contentDescription = "Sort order")
                     }
                     DropdownMenu(
                         expanded = showSortMenu,
@@ -199,7 +199,7 @@ fun HomeScreen(
                                     else "Hide completed groups"
                                 )
                             },
-                            leadingIcon = { Icon(Icons.Rounded.FilterList, contentDescription = null) },
+                            leadingIcon = { Icon(SiftIcons.FilterList, contentDescription = null) },
                             onClick = {
                                 showMenu = false
                                 onToggleHideCompleted()
@@ -266,7 +266,6 @@ fun HomeScreen(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Hero card: Storage Reclaimed + Quick Clean CTA
                 item(key = "hero") {
                     HeroSummaryCard(
                         freedBytes = state.progress.totalFreedBytes,
@@ -291,7 +290,7 @@ fun HomeScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    imageVector = SiftIcons.AutoAwesome,
                                     contentDescription = null,
                                     tint = KeepEmerald,
                                     modifier = Modifier.size(34.dp)
@@ -336,6 +335,7 @@ private fun HeroSummaryCard(
     sortLabel: String,
     onQuickClean: () -> Unit
 ) {
+    val freedLabel = remember(freedBytes) { formatFileSize(freedBytes) }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -346,29 +346,23 @@ private fun HeroSummaryCard(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "STORAGE RECLAIMED",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = formatFileSize(freedBytes),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = KeepEmerald
-                    )
-                    Text(
-                        text = "$deletedCount items trashed · $remainingCount unreviewed in $filterLabel",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+            Column {
+                Text(
+                    text = "STORAGE RECLAIMED",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = freedLabel,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = KeepEmerald
+                )
+                Text(
+                    text = "$deletedCount items trashed · $remainingCount unreviewed in $filterLabel",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             Button(
@@ -383,7 +377,7 @@ private fun HeroSummaryCard(
                 )
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Swipe,
+                    imageVector = SiftIcons.Swipe,
                     contentDescription = null,
                     modifier = Modifier.size(19.dp)
                 )
@@ -404,12 +398,11 @@ private fun BucketCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val firstItem = bucket.items.firstOrNull()
-    val thumbRequest = remember(bucket.coverUri, firstItem?.isVideo) {
+    val thumbRequest = remember(bucket.coverUri, bucket.coverIsVideo) {
         ImageRequest.Builder(context)
             .data(bucket.coverUri)
-            .apply { if (firstItem?.isVideo == true) videoFrameMillis(500L) }
-            .size(240)
+            .apply { if (bucket.coverIsVideo) videoFrameMillis(500L) }
+            .size(200)
             .build()
     }
 
@@ -438,7 +431,7 @@ private fun BucketCard(
             ) {
                 if (isRandomMode) {
                     Icon(
-                        imageVector = Icons.Rounded.Shuffle,
+                        imageVector = SiftIcons.Shuffle,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(28.dp)
@@ -482,9 +475,9 @@ private fun BucketCard(
 
                 Text(
                     text = if (isRandomMode) {
-                        formatFileSize(bucket.totalSizeBytes)
+                        bucket.formattedSize
                     } else {
-                        "${bucket.remainingCount} left of ${bucket.totalCount} · ${formatFileSize(bucket.totalSizeBytes)}"
+                        "${bucket.remainingCount} left of ${bucket.totalCount} · ${bucket.formattedSize}"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
