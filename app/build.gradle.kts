@@ -14,10 +14,7 @@ android {
         targetSdk = 35
         versionCode = 4
         versionName = "1.1.2"
-    }
-
-    androidResources {
-        localeFilters += listOf("en", "pt")
+        resourceConfigurations += listOf("en", "pt")
     }
 
     signingConfigs {
