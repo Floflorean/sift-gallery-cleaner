@@ -38,14 +38,18 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -94,6 +98,7 @@ import kotlin.math.roundToInt
 private val BucketCardShape = RoundedCornerShape(16.dp)
 private val BucketThumbShape = RoundedCornerShape(12.dp)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     state: HomeUiState,
@@ -112,7 +117,7 @@ fun HomeScreen(
     val haptics = rememberAppHaptics()
     val density = LocalDensity.current
 
-    var showMenu by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
 
@@ -239,7 +244,7 @@ fun HomeScreen(
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .semantics {
-                                    contentDescription = "More options"
+                                    contentDescription = "Settings"
                                     role = Role.Button
                                 }
                                 .clickable(
@@ -247,7 +252,7 @@ fun HomeScreen(
                                     indication = null
                                 ) {
                                     haptics.tick()
-                                    showMenu = true
+                                    showSettingsSheet = true
                                 }
                         )
                     }
@@ -255,63 +260,38 @@ fun HomeScreen(
                     DropdownMenu(
                         expanded = showSortMenu,
                         onDismissRequest = { showSortMenu = false },
+                        shape = RoundedCornerShape(16.dp),
                         containerColor = if (colors.isDark) colors.surfaceHigh else colors.surface
                     ) {
                         SortOrder.entries.forEach { order ->
+                            val isSelected = order == state.sortOrder
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = if (order == state.sortOrder) "✓ ${order.label}" else order.label,
-                                        color = if (order == state.sortOrder) colors.accent else colors.textPrimary,
-                                        fontWeight = if (order == state.sortOrder) FontWeight.SemiBold else FontWeight.Normal
+                                        text = order.label,
+                                        color = if (isSelected) colors.accent else colors.textPrimary,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                                     )
                                 },
+                                trailingIcon = if (isSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = SiftIcons.Check,
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                                 onClick = {
+                                    haptics.tick()
                                     showSortMenu = false
                                     onSelectSortOrder(order)
                                 }
                             )
                         }
-                    }
-
-                    DropdownMenu(
-                        expanded = showMenu,
-                        onDismissRequest = { showMenu = false },
-                        containerColor = if (colors.isDark) colors.surfaceHigh else colors.surface
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Refresh gallery", color = colors.textPrimary) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.textSecondary)
-                            },
-                            onClick = {
-                                showMenu = false
-                                onRefresh()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (state.progress.hideCompleted) "✓ Hide completed groups" else "Hide completed groups",
-                                    color = if (state.progress.hideCompleted) colors.accent else colors.textPrimary
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(SiftIcons.FilterList, contentDescription = null, tint = colors.textSecondary)
-                            },
-                            onClick = {
-                                showMenu = false
-                                onToggleHideCompleted()
-                            }
-                        )
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-                        DropdownMenuItem(
-                            text = { Text("Reset reviewed progress", color = colors.coral) },
-                            onClick = {
-                                showMenu = false
-                                showResetConfirm = true
-                            }
-                        )
                     }
                 }
             }
@@ -565,6 +545,32 @@ fun HomeScreen(
         }
     }
 
+    if (showSettingsSheet) {
+        SiftSettingsSheet(
+            hideCompleted = state.progress.hideCompleted,
+            sortOrder = state.sortOrder,
+            onToggleHideCompleted = {
+                haptics.toggle(!state.progress.hideCompleted)
+                onToggleHideCompleted()
+            },
+            onSelectSortOrder = { order ->
+                haptics.tick()
+                onSelectSortOrder(order)
+            },
+            onRefresh = {
+                haptics.tick()
+                showSettingsSheet = false
+                onRefresh()
+            },
+            onResetProgress = {
+                haptics.tick()
+                showSettingsSheet = false
+                showResetConfirm = true
+            },
+            onDismiss = { showSettingsSheet = false }
+        )
+    }
+
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
@@ -592,6 +598,264 @@ fun HomeScreen(
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SiftSettingsSheet(
+    hideCompleted: Boolean,
+    sortOrder: SortOrder,
+    onToggleHideCompleted: () -> Unit,
+    onSelectSortOrder: (SortOrder) -> Unit,
+    onRefresh: () -> Unit,
+    onResetProgress: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = SiftTheme.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var sortDropdownExpanded by remember { mutableStateOf(false) }
+
+    val sheetBg = if (colors.isDark) Color(0xFF0A0C0F) else colors.bg
+    val groupBg = if (colors.isDark) Color(0xFF15191F) else colors.surfaceCard
+    val controlBg = if (colors.isDark) Color(0xFF20262F) else colors.surfaceHigh
+    val iconTint = colors.navIcon
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = sheetBg,
+        contentColor = colors.textPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "Settings",
+                color = colors.textPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.2).sp,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+
+            // Group 1: Preferences (Hide completed + Sort dropdown)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(groupBg)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onToggleHideCompleted)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = SiftIcons.VisibilityOff,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hide completed",
+                            color = colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "Hide groups with nothing left to review",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = hideCompleted,
+                        onCheckedChange = { onToggleHideCompleted() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = colors.accentSolid,
+                            checkedBorderColor = Color.Transparent,
+                            uncheckedThumbColor = if (colors.isDark) Color(0xFFB6BDC6) else Color.White,
+                            uncheckedTrackColor = controlBg,
+                            uncheckedBorderColor = Color.Transparent
+                        )
+                    )
+                }
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = colors.divider,
+                    modifier = Modifier.padding(start = 51.dp, end = 16.dp)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { sortDropdownExpanded = true }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = SiftIcons.Sort,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Text(
+                        text = "Sort order",
+                        color = colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(controlBg)
+                                .clickable { sortDropdownExpanded = true }
+                                .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = sortOrder.label,
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Icon(
+                                imageVector = SiftIcons.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = sortDropdownExpanded,
+                            onDismissRequest = { sortDropdownExpanded = false },
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = controlBg
+                        ) {
+                            SortOrder.entries.forEach { order ->
+                                val isSelected = order == sortOrder
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = order.label,
+                                            color = if (isSelected) colors.accent else colors.textPrimary,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    trailingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = SiftIcons.Check,
+                                                contentDescription = null,
+                                                tint = colors.accent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        sortDropdownExpanded = false
+                                        onSelectSortOrder(order)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Group 2: Library actions
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(groupBg)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onRefresh)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Text(
+                        text = "Refresh gallery",
+                        color = colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = SiftIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textTertiary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Group 3: Destructive
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(groupBg)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onResetProgress)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = SiftIcons.RestartAlt,
+                        contentDescription = null,
+                        tint = colors.coral,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Text(
+                        text = "Reset reviewed progress",
+                        color = colors.coral,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = SiftIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.coral.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
     }
 }
 

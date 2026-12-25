@@ -148,16 +148,30 @@ fun DeckScreen(
                 DropdownMenu(
                     expanded = showSortMenu,
                     onDismissRequest = { showSortMenu = false },
+                    shape = RoundedCornerShape(16.dp),
                     containerColor = if (colors.isDark) colors.surfaceHigh else colors.surface
                 ) {
                     SortOrder.entries.forEach { order ->
+                        val isSelected = order == sortOrder
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = if (order == sortOrder) "✓ ${order.label}" else order.label,
-                                    color = if (order == sortOrder) colors.accent else colors.textPrimary,
-                                    fontWeight = if (order == sortOrder) FontWeight.Bold else FontWeight.Normal
+                                    text = order.label,
+                                    color = if (isSelected) colors.accent else colors.textPrimary,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                                 )
+                            },
+                            trailingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = SiftIcons.Check,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            } else {
+                                null
                             },
                             onClick = {
                                 showSortMenu = false
