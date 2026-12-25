@@ -9,6 +9,7 @@
 [![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/Floflorean/sift-gallery-cleaner/releases/latest)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://developer.android.com/compose)
 [![Offline](https://img.shields.io/badge/Network-No%20Internet%20Permission-0F1215?style=flat-square)](#privacy--permissions)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-14B8A6?style=flat-square)](LICENSE)
 
 *Or browse [all releases](https://github.com/Floflorean/sift-gallery-cleaner/releases) · Looking for documents & downloads? Check out [Sift Files](https://github.com/Floflorean/sift-files-cleaner).*
 
@@ -69,3 +70,7 @@ The optimized R8 APK will be written to `app/build/outputs/apk/release/app-relea
 ## Sister App
 
 - [**Sift Files**](https://github.com/Floflorean/sift-files-cleaner) — The same swipe workflow built for PDFs, Excel spreadsheets, Word docs, audio files, and downloads.
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE).
