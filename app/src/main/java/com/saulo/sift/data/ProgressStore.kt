@@ -33,7 +33,8 @@ data class SavedProgress(
     val keptKeys: Set<String> = emptySet(),
     val totalFreedBytes: Long = 0L,
     val totalDeletedCount: Int = 0,
-    val hideCompleted: Boolean = false
+    val hideCompleted: Boolean = false,
+    val isDarkAmoled: Boolean = true
 )
 
 class ProgressStore(private val context: Context) {
@@ -43,6 +44,7 @@ class ProgressStore(private val context: Context) {
         val TOTAL_FREED_BYTES = longPreferencesKey("total_freed_bytes")
         val TOTAL_DELETED_COUNT = intPreferencesKey("total_deleted_count")
         val HIDE_COMPLETED = booleanPreferencesKey("hide_completed")
+        val DARK_AMOLED = booleanPreferencesKey("dark_amoled")
     }
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -57,7 +59,8 @@ class ProgressStore(private val context: Context) {
             keptKeys = prefs[Keys.KEPT_KEYS] ?: emptySet(),
             totalFreedBytes = prefs[Keys.TOTAL_FREED_BYTES] ?: 0L,
             totalDeletedCount = prefs[Keys.TOTAL_DELETED_COUNT] ?: 0,
-            hideCompleted = prefs[Keys.HIDE_COMPLETED] ?: false
+            hideCompleted = prefs[Keys.HIDE_COMPLETED] ?: false,
+            isDarkAmoled = prefs[Keys.DARK_AMOLED] ?: true
         )
     }
 
@@ -189,6 +192,12 @@ class ProgressStore(private val context: Context) {
     suspend fun setHideCompleted(hide: Boolean) {
         context.siftDataStore.edit { prefs ->
             prefs[Keys.HIDE_COMPLETED] = hide
+        }
+    }
+
+    suspend fun setDarkAmoled(enabled: Boolean) {
+        context.siftDataStore.edit { prefs ->
+            prefs[Keys.DARK_AMOLED] = enabled
         }
     }
 

@@ -7,11 +7,13 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -43,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -53,6 +56,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.saulo.sift.model.MediaItem
 import com.saulo.sift.ui.GalleryViewModel
+import com.saulo.sift.ui.components.RadialThemeRevealHost
 import com.saulo.sift.ui.components.TrashReviewSheet
 import com.saulo.sift.ui.icons.SiftIcons
 import com.saulo.sift.ui.screens.DeckScreen
@@ -68,11 +72,63 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
+        requestHighestRefreshRate()
 
         setContent {
-            SiftTheme {
-                SiftAppRoot()
+            val isDarkAmoled by viewModel.isDarkAmoledFlow.collectAsStateWithLifecycle()
+
+            LaunchedEffect(isDarkAmoled) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDarkAmoled) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDarkAmoled) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+            }
+
+            RadialThemeRevealHost(
+                isDark = isDarkAmoled,
+                onFlipTheme = { dark -> viewModel.toggleTheme(dark) }
+            ) { triggerReveal ->
+                SiftTheme(darkAmoled = isDarkAmoled) {
+                    SiftAppRoot(
+                        isDarkAmoled = isDarkAmoled,
+                        onToggleTheme = triggerReveal
+                    )
+                }
+            }
+        }
+    }
+
+    private fun requestHighestRefreshRate() {
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            }
+            val currentMode = activeDisplay?.mode ?: return
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.refreshRate > 60f) {
+                val attrs = window.attributes
+                attrs.preferredDisplayModeId = bestMode.modeId
+                window.attributes = attrs
             }
         }
     }
@@ -83,7 +139,10 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun SiftAppRoot() {
+    private fun SiftAppRoot(
+        isDarkAmoled: Boolean,
+        onToggleTheme: (Offset) -> Unit
+    ) {
         val deckState by viewModel.deckUiState.collectAsStateWithLifecycle()
         val lifecycleOwner = LocalLifecycleOwner.current
         val scope = rememberCoroutineScope()
@@ -306,11 +365,12 @@ class MainActivity : ComponentActivity() {
             val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
             HomeScreen(
                 state = homeState,
+                isDarkAmoled = isDarkAmoled,
+                onToggleTheme = onToggleTheme,
                 onSelectFilter = viewModel::selectFilter,
                 onSelectGroupMode = viewModel::selectGroupMode,
                 onSelectSortOrder = viewModel::selectSortOrder,
                 onOpenBucket = { viewModel.openBucket(it) },
-                onOpenQuickClean = { viewModel.openQuickClean() },
                 onOpenTrashSheet = { showTrashSheet = true },
                 onToggleHideCompleted = viewModel::toggleHideCompleted,
                 onResetProgress = viewModel::resetProgress,
@@ -392,10 +452,11 @@ class MainActivity : ComponentActivity() {
 private fun PermissionOnboardingScreen(
     onGrantClick: () -> Unit
 ) {
+    val colors = SiftTheme.colors
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(colors.bg)
             .padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -403,7 +464,7 @@ private fun PermissionOnboardingScreen(
         Icon(
             imageVector = SiftIcons.PhotoLibrary,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
+            tint = colors.accent,
             modifier = Modifier.size(64.dp)
         )
         Spacer(modifier = Modifier.height(20.dp))
@@ -411,13 +472,14 @@ private fun PermissionOnboardingScreen(
             text = "Clean your gallery at your own pace",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
+            color = colors.textPrimary,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(10.dp))
         Text(
             text = "Everything runs 100% offline on your phone. Nothing is ever uploaded or deleted until you confirm in the Trash tray.",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = colors.textSecondary,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(28.dp))
@@ -426,7 +488,7 @@ private fun PermissionOnboardingScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp),
-            shape = RoundedCornerShape(18.dp)
+            shape = RoundedCornerShape(999.dp)
         ) {
             Text(
                 text = "Allow Gallery Access",

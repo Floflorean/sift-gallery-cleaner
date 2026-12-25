@@ -1,6 +1,5 @@
 package com.saulo.sift.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +63,8 @@ import com.saulo.sift.ui.components.SwipeDeck
 import com.saulo.sift.ui.components.SwipeTrigger
 import com.saulo.sift.ui.icons.SiftIcons
 import com.saulo.sift.ui.theme.KeepEmerald
+import com.saulo.sift.ui.theme.SiftTheme
+import com.saulo.sift.ui.theme.TabularStyle
 import com.saulo.sift.ui.theme.TrashCoral
 import kotlinx.coroutines.delay
 
@@ -94,13 +95,14 @@ fun DeckScreen(
         if (!session.isEmpty) hasSeenItems = true
     }
 
+    val colors = SiftTheme.colors
     val topItem = session.headItem
     val trashSizeLabel = remember(stagedTrashBytes) { formatFileSize(stagedTrashBytes) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(colors.bg)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -120,37 +122,40 @@ fun DeckScreen(
                     }
                 }
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.textPrimary)
             }
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = session.title,
                     style = MaterialTheme.typography.titleMedium,
+                    color = colors.textPrimary,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "${session.reviewedInSession} / ${session.initialCount} reviewed",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MaterialTheme.typography.labelSmall.merge(TabularStyle),
+                    color = colors.textSecondary
                 )
             }
 
             Box {
                 IconButton(onClick = { showSortMenu = true }) {
-                    Icon(SiftIcons.Sort, contentDescription = "Sort deck")
+                    Icon(SiftIcons.Sort, contentDescription = "Sort deck", tint = colors.textSecondary)
                 }
                 DropdownMenu(
                     expanded = showSortMenu,
-                    onDismissRequest = { showSortMenu = false }
+                    onDismissRequest = { showSortMenu = false },
+                    containerColor = if (colors.isDark) colors.surfaceHigh else colors.surface
                 ) {
                     SortOrder.entries.forEach { order ->
                         DropdownMenuItem(
                             text = {
                                 Text(
                                     text = if (order == sortOrder) "✓ ${order.label}" else order.label,
+                                    color = if (order == sortOrder) colors.accent else colors.textPrimary,
                                     fontWeight = if (order == sortOrder) FontWeight.Bold else FontWeight.Normal
                                 )
                             },
@@ -166,9 +171,7 @@ fun DeckScreen(
             Surface(
                 onClick = onOpenTrashSheet,
                 shape = RoundedCornerShape(50),
-                color = if (stagedTrashCount > 0) TrashCoral.copy(alpha = 0.16f)
-                else MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = if (stagedTrashCount > 0) BorderStroke(1.dp, TrashCoral.copy(alpha = 0.5f)) else null
+                color = if (stagedTrashCount > 0) colors.coralSoft else colors.surfaceCard
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -178,14 +181,14 @@ fun DeckScreen(
                     Icon(
                         imageVector = SiftIcons.DeleteOutline,
                         contentDescription = "Review Trash",
-                        tint = if (stagedTrashCount > 0) TrashCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (stagedTrashCount > 0) colors.coral else colors.textSecondary,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = if (stagedTrashCount > 0) "$stagedTrashCount · $trashSizeLabel" else "0",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.merge(TabularStyle),
                         fontWeight = FontWeight.SemiBold,
-                        color = if (stagedTrashCount > 0) TrashCoral else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (stagedTrashCount > 0) colors.coral else colors.textSecondary
                     )
                 }
             }
@@ -198,8 +201,10 @@ fun DeckScreen(
                 .padding(horizontal = 20.dp)
                 .height(4.dp)
                 .clip(CircleShape),
-            color = KeepEmerald,
-            trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            color = colors.accent,
+            trackColor = colors.surfaceHigh,
+            gapSize = 0.dp,
+            drawStopIndicator = {}
         )
 
         Spacer(modifier = Modifier.height(14.dp))

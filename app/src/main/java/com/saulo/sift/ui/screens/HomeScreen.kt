@@ -1,17 +1,26 @@
 package com.saulo.sift.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,37 +35,45 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.videoFrameMillis
@@ -66,32 +83,40 @@ import com.saulo.sift.model.MediaFilter
 import com.saulo.sift.model.SortOrder
 import com.saulo.sift.model.formatFileSize
 import com.saulo.sift.ui.HomeUiState
+import com.saulo.sift.ui.components.ThemeArtPill
+import com.saulo.sift.ui.components.rememberAppHaptics
+import com.saulo.sift.ui.components.tactileScale
 import com.saulo.sift.ui.icons.SiftIcons
-import com.saulo.sift.ui.theme.KeepEmerald
-import com.saulo.sift.ui.theme.TrashCoral
+import com.saulo.sift.ui.theme.SiftTheme
+import com.saulo.sift.ui.theme.TabularStyle
+import kotlin.math.roundToInt
 
-private val BucketCardShape = RoundedCornerShape(20.dp)
-private val BucketThumbShape = RoundedCornerShape(14.dp)
+private val BucketCardShape = RoundedCornerShape(16.dp)
+private val BucketThumbShape = RoundedCornerShape(12.dp)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     state: HomeUiState,
+    isDarkAmoled: Boolean,
+    onToggleTheme: (Offset) -> Unit,
     onSelectFilter: (MediaFilter) -> Unit,
     onSelectGroupMode: (GroupMode) -> Unit,
     onSelectSortOrder: (SortOrder) -> Unit,
     onOpenBucket: (MediaBucket) -> Unit,
-    onOpenQuickClean: () -> Unit,
     onOpenTrashSheet: () -> Unit,
     onToggleHideCompleted: () -> Unit,
     onResetProgress: () -> Unit,
     onRefresh: () -> Unit
 ) {
+    val colors = SiftTheme.colors
+    val haptics = rememberAppHaptics()
+    val density = LocalDensity.current
+
     var showMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
     var showResetConfirm by remember { mutableStateOf(false) }
-    val density = LocalDensity.current
-    val bucketThumbPx = remember(density) { with(density) { 64.dp.roundToPx().coerceIn(64, 256) } }
+
+    val bucketThumbPx = remember(density) { with(density) { 58.dp.roundToPx().coerceIn(64, 256) } }
     val filteredSizeLabel = remember(state.totalFilteredSizeBytes) {
         formatFileSize(state.totalFilteredSizeBytes)
     }
@@ -99,84 +124,146 @@ fun HomeScreen(
         formatFileSize(state.stagedTrashBytes)
     }
 
-    Column(
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val pillBottomPadding = if (navBottom > 24.dp) navBottom + 10.dp else maxOf(navBottom, 16.dp)
+    val bottomClearance = pillBottomPadding + 68.dp
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .background(colors.bg)
     ) {
-        // Header row
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxSize()
+                .statusBarsPadding()
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Sift",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${state.filteredCount} items · $filteredSizeLabel",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
+            // Symmetrical top bar: 60x28dp ThemeArtPill <-> centered "Sift" <-> 60x28dp borderless action capsule
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (state.stagedTrash.isNotEmpty()) {
-                    Surface(
-                        onClick = onOpenTrashSheet,
-                        shape = RoundedCornerShape(50),
-                        color = TrashCoral.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, TrashCoral.copy(alpha = 0.5f))
+                ThemeArtPill(
+                    isDark = isDarkAmoled,
+                    onToggle = onToggleTheme
+                )
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Sift",
+                        color = colors.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.2).sp,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "${state.filteredCount} items · $filteredSizeLabel",
+                        color = colors.textSecondary,
+                        fontSize = 11.sp,
+                        style = TabularStyle,
+                        maxLines = 1
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(68.dp)
+                        .height(48.dp),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .width(60.dp)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (colors.isDark) colors.surfaceCard else colors.surfaceHigh),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = SiftIcons.DeleteOutline,
-                                contentDescription = "Trash Tray",
-                                tint = TrashCoral,
+                                imageVector = SiftIcons.Sort,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Text(
-                                text = "${state.stagedTrash.size} · $trashSizeLabel",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = TrashCoral
+                        }
+                        VerticalDivider(
+                            modifier = Modifier.height(14.dp),
+                            thickness = 0.5.dp,
+                            color = colors.divider
+                        )
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
-                }
 
-                Box {
-                    IconButton(onClick = { showSortMenu = true }) {
-                        Icon(SiftIcons.Sort, contentDescription = "Sort order")
+                    Row(
+                        modifier = Modifier
+                            .width(60.dp)
+                            .fillMaxHeight()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .semantics {
+                                    contentDescription = "Sort order"
+                                    role = Role.Button
+                                }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    haptics.tick()
+                                    showSortMenu = true
+                                }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .semantics {
+                                    contentDescription = "More options"
+                                    role = Role.Button
+                                }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    haptics.tick()
+                                    showMenu = true
+                                }
+                        )
                     }
+
                     DropdownMenu(
                         expanded = showSortMenu,
-                        onDismissRequest = { showSortMenu = false }
+                        onDismissRequest = { showSortMenu = false },
+                        containerColor = if (colors.isDark) colors.surfaceHigh else colors.surface
                     ) {
                         SortOrder.entries.forEach { order ->
                             DropdownMenuItem(
                                 text = {
                                     Text(
                                         text = if (order == state.sortOrder) "✓ ${order.label}" else order.label,
-                                        fontWeight = if (order == state.sortOrder) FontWeight.Bold else FontWeight.Normal
+                                        color = if (order == state.sortOrder) colors.accent else colors.textPrimary,
+                                        fontWeight = if (order == state.sortOrder) FontWeight.SemiBold else FontWeight.Normal
                                     )
                                 },
                                 onClick = {
@@ -186,19 +273,17 @@ fun HomeScreen(
                             )
                         }
                     }
-                }
 
-                Box {
-                    IconButton(onClick = { showMenu = true }) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "More options")
-                    }
                     DropdownMenu(
                         expanded = showMenu,
-                        onDismissRequest = { showMenu = false }
+                        onDismissRequest = { showMenu = false },
+                        containerColor = if (colors.isDark) colors.surfaceHigh else colors.surface
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Refresh gallery") },
-                            leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                            text = { Text("Refresh gallery", color = colors.textPrimary) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.textSecondary)
+                            },
                             onClick = {
                                 showMenu = false
                                 onRefresh()
@@ -207,18 +292,21 @@ fun HomeScreen(
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    if (state.progress.hideCompleted) "Show completed groups"
-                                    else "Hide completed groups"
+                                    text = if (state.progress.hideCompleted) "✓ Hide completed groups" else "Hide completed groups",
+                                    color = if (state.progress.hideCompleted) colors.accent else colors.textPrimary
                                 )
                             },
-                            leadingIcon = { Icon(SiftIcons.FilterList, contentDescription = null) },
+                            leadingIcon = {
+                                Icon(SiftIcons.FilterList, contentDescription = null, tint = colors.textSecondary)
+                            },
                             onClick = {
                                 showMenu = false
                                 onToggleHideCompleted()
                             }
                         )
+                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
                         DropdownMenuItem(
-                            text = { Text("Reset reviewed progress") },
+                            text = { Text("Reset reviewed progress", color = colors.coral) },
                             onClick = {
                                 showMenu = false
                                 showResetConfirm = true
@@ -227,120 +315,251 @@ fun HomeScreen(
                     }
                 }
             }
-        }
 
-        // Media type filter chips
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(
-                items = MediaFilter.entries,
-                key = { it.name },
-                contentType = { "filter_chip" }
-            ) { filter ->
-                FilterChip(
-                    selected = state.selectedFilter == filter,
-                    onClick = { onSelectFilter(filter) },
-                    label = { Text(filter.label) },
-                    shape = RoundedCornerShape(50)
-                )
-            }
-        }
+            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
 
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Group mode segmented control
-        SingleChoiceSegmentedButtonRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-        ) {
-            GroupMode.entries.forEachIndexed { index, mode ->
-                SegmentedButton(
-                    selected = state.groupMode == mode,
-                    onClick = { onSelectGroupMode(mode) },
-                    shape = SegmentedButtonDefaults.itemShape(
-                        index = index,
-                        count = GroupMode.entries.size
-                    )
-                ) {
-                    Text(mode.label, maxLines = 1)
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        if (state.isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            // Borderless tonal media filter chips (44dp invisible touch height)
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                item(key = "hero", contentType = "hero") {
-                    HeroSummaryCard(
-                        freedBytes = state.progress.totalFreedBytes,
-                        deletedCount = state.progress.totalDeletedCount,
-                        remainingCount = state.unreviewedFilteredCount,
-                        filterLabel = state.selectedFilter.label,
-                        sortLabel = state.sortOrder.label,
-                        onQuickClean = onOpenQuickClean
-                    )
-                }
-
-                if (state.buckets.isEmpty()) {
-                    item(key = "empty", contentType = "empty") {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(22.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow
+                items(
+                    items = MediaFilter.entries,
+                    key = { it.name },
+                    contentType = { "filter_chip" }
+                ) { filter ->
+                    val selected = state.selectedFilter == filter
+                    val interaction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clickable(interactionSource = interaction, indication = null) {
+                                haptics.tick()
+                                onSelectFilter(filter)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .tactileScale(interaction, 0.95f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) colors.accentSoft else colors.surfaceCard)
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Column(
-                                modifier = Modifier.padding(28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            Text(
+                                text = filter.label,
+                                color = if (selected) colors.accentOnSoft else colors.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.isLoading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(bottom = bottomClearance),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = colors.accent)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 6.dp,
+                        bottom = bottomClearance
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (state.stagedTrash.isNotEmpty()) {
+                        item(key = "trash_pill", contentType = "trash_pill") {
+                            val trashInteraction = remember { MutableInteractionSource() }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tactileScale(trashInteraction, 0.98f)
+                                    .clip(BucketCardShape)
+                                    .background(colors.coralSoft)
+                                    .clickable(interactionSource = trashInteraction, indication = null) {
+                                        haptics.tick()
+                                        onOpenTrashSheet()
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = SiftIcons.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = KeepEmerald,
-                                    modifier = Modifier.size(34.dp)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = SiftIcons.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = colors.coral,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Review Trash (${state.stagedTrash.size})",
+                                        color = colors.coral,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = TabularStyle
+                                    )
+                                }
                                 Text(
-                                    text = "Nothing left to clean here",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Try switching filters or showing completed groups.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = trashSizeLabel,
+                                    color = colors.coral,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    style = TabularStyle
                                 )
                             }
                         }
                     }
-                } else {
-                    items(
-                        items = state.buckets,
-                        key = { it.key },
-                        contentType = { "bucket_card" }
-                    ) { bucket ->
-                        BucketCard(
-                            bucket = bucket,
-                            isRandomMode = state.groupMode == GroupMode.RANDOM,
-                            thumbPx = bucketThumbPx,
-                            onClick = { onOpenBucket(bucket) }
-                        )
+
+                    if (state.buckets.isEmpty()) {
+                        item(key = "empty", contentType = "empty") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(BucketCardShape)
+                                    .background(colors.surfaceCard)
+                                    .padding(28.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = SiftIcons.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                    Text(
+                                        text = "Nothing left to clean here",
+                                        color = colors.textPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "Try switching filters or showing completed groups.",
+                                        color = colors.textSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(
+                            items = state.buckets,
+                            key = { it.key },
+                            contentType = { "bucket_card" }
+                        ) { bucket ->
+                            BucketCard(
+                                bucket = bucket,
+                                isRandomMode = state.groupMode == GroupMode.RANDOM,
+                                thumbPx = bucketThumbPx,
+                                onClick = {
+                                    haptics.tick()
+                                    onOpenBucket(bucket)
+                                }
+                            )
+                        }
                     }
                 }
+            }
+        }
 
-                item(key = "bottom_spacer", contentType = "spacer") {
-                    Spacer(modifier = Modifier.height(16.dp))
+        // Concentric borderless Instagram icon-only floating pill (By Month · By Folder · Random)
+        var pillInnerWidthPx by remember { mutableIntStateOf(0) }
+        val selectedIdx = GroupMode.entries.indexOf(state.groupMode).coerceAtLeast(0)
+        val animatedIdx by animateFloatAsState(
+            targetValue = selectedIdx.toFloat(),
+            animationSpec = spring(
+                dampingRatio = 0.78f,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "siftFloatingNavIdx"
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            colors.bg.copy(alpha = 0.82f),
+                            colors.bg
+                        )
+                    )
+                )
+                .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = pillBottomPadding),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = colors.floatingPillBg,
+                shadowElevation = if (colors.isDark) 10.dp else 12.dp,
+                tonalElevation = 0.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(4.dp)
+                        .onSizeChanged { pillInnerWidthPx = it.width }
+                ) {
+                    if (pillInnerWidthPx > 0) {
+                        val itemWidthPx = pillInnerWidthPx / GroupMode.entries.size.toFloat()
+                        Box(
+                            modifier = Modifier
+                                .width(with(density) { itemWidthPx.toDp() })
+                                .fillMaxHeight()
+                                .offset { IntOffset((animatedIdx * itemWidthPx).roundToInt(), 0) }
+                                .clip(CircleShape)
+                                .background(colors.navIndicator)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GroupMode.entries.forEach { mode ->
+                            val isSelected = state.groupMode == mode
+                            val icon = when (mode) {
+                                GroupMode.MONTH -> if (isSelected) SiftIcons.CalendarMonth else SiftIcons.CalendarMonthOutlined
+                                GroupMode.FOLDER -> if (isSelected) SiftIcons.Folder else SiftIcons.FolderOutlined
+                                GroupMode.RANDOM -> SiftIcons.Shuffle
+                            }
+                            SiftFloatingNavItem(
+                                label = mode.label,
+                                icon = icon,
+                                isSelected = isSelected,
+                                onClick = {
+                                    if (!isSelected) haptics.tick()
+                                    onSelectGroupMode(mode)
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -349,9 +568,13 @@ fun HomeScreen(
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
-            title = { Text("Reset reviewed progress?") },
+            containerColor = if (colors.isDark) colors.surfaceCard else colors.surface,
+            title = { Text("Reset reviewed progress?", color = colors.textPrimary) },
             text = {
-                Text("Every photo and video you previously marked as Keep will reappear as unreviewed. Your trashed stats won't be affected.")
+                Text(
+                    "Every photo and video you previously marked as Keep will reappear as unreviewed. Your trashed stats won't be affected.",
+                    color = colors.textSecondary
+                )
             },
             confirmButton = {
                 TextButton(
@@ -360,12 +583,12 @@ fun HomeScreen(
                         onResetProgress()
                     }
                 ) {
-                    Text("Reset", color = TrashCoral)
+                    Text("Reset", color = colors.coral, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showResetConfirm = false }) {
-                    Text("Cancel")
+                    Text("Cancel", color = colors.textSecondary)
                 }
             }
         )
@@ -373,70 +596,47 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HeroSummaryCard(
-    freedBytes: Long,
-    deletedCount: Int,
-    remainingCount: Int,
-    filterLabel: String,
-    sortLabel: String,
-    onQuickClean: () -> Unit
+private fun SiftFloatingNavItem(
+    label: String,
+    icon: ImageVector,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val freedLabel = remember(freedBytes) { formatFileSize(freedBytes) }
-    val itemWord = if (deletedCount == 1) "item" else "items"
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Column {
-                Text(
-                    text = "STORAGE RECLAIMED",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = freedLabel,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = KeepEmerald
-                )
-                Text(
-                    text = "$deletedCount $itemWord trashed · $remainingCount unreviewed in $filterLabel",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+    val colors = SiftTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val iconScale by animateFloatAsState(
+        targetValue = if (isSelected) 1.06f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.72f,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "siftNavIconScale"
+    )
 
-            Button(
-                onClick = onQuickClean,
-                enabled = remainingCount > 0,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary
-                )
-            ) {
-                Icon(
-                    imageVector = SiftIcons.Swipe,
-                    contentDescription = null,
-                    modifier = Modifier.size(19.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Quick Clean $filterLabel ($sortLabel)",
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .semantics {
+                contentDescription = label
+                role = Role.Tab
+                selected = isSelected
             }
-        }
+            .tactileScale(interactionSource, pressedScale = 0.91f)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = colors.navIcon,
+            modifier = Modifier
+                .size(21.dp)
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                }
+        )
     }
 }
 
@@ -447,6 +647,7 @@ private fun BucketCard(
     thumbPx: Int,
     onClick: () -> Unit
 ) {
+    val colors = SiftTheme.colors
     val context = LocalContext.current
     val sizeLabel = remember(bucket.totalSizeBytes) { bucket.formattedSize }
     val thumbRequest = if (!isRandomMode) {
@@ -461,92 +662,91 @@ private fun BucketCard(
         null
     }
 
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = BucketCardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(BucketCardShape)
+            .background(colors.surfaceCard)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                .size(58.dp)
+                .clip(BucketThumbShape)
+                .background(colors.surfaceHigh),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(BucketThumbShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                contentAlignment = Alignment.Center
+            if (isRandomMode) {
+                Icon(
+                    imageVector = SiftIcons.Shuffle,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(26.dp)
+                )
+            } else {
+                AsyncImage(
+                    model = thumbRequest,
+                    contentDescription = bucket.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isRandomMode) {
+                Text(
+                    text = bucket.title,
+                    color = colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (bucket.isCompleted && !isRandomMode) {
                     Icon(
-                        imageVector = SiftIcons.Shuffle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp)
-                    )
-                } else {
-                    AsyncImage(
-                        model = thumbRequest,
-                        contentDescription = bucket.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "Completed",
+                        tint = colors.accent,
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = bucket.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (bucket.isCompleted && !isRandomMode) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Completed",
-                            tint = KeepEmerald,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
+            Text(
+                text = if (isRandomMode) {
+                    sizeLabel
+                } else {
+                    "${bucket.remainingCount} left of ${bucket.totalCount} · $sizeLabel"
+                },
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                style = TabularStyle
+            )
 
-                Text(
-                    text = if (isRandomMode) {
-                        sizeLabel
-                    } else {
-                        "${bucket.remainingCount} left of ${bucket.totalCount} · $sizeLabel"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            if (!isRandomMode) {
+                LinearProgressIndicator(
+                    progress = { bucket.progress.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape),
+                    color = colors.accent,
+                    trackColor = colors.surfaceHigh,
+                    gapSize = 0.dp,
+                    drawStopIndicator = {}
                 )
-
-                if (!isRandomMode) {
-                    LinearProgressIndicator(
-                        progress = { bucket.progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(CircleShape),
-                        color = if (bucket.isCompleted) KeepEmerald else MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                    )
-                }
             }
         }
     }

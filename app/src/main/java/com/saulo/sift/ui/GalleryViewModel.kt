@@ -250,6 +250,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    val isDarkAmoledFlow: StateFlow<Boolean> = _latestProgress
+        .map { it.isDarkAmoled }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = true
+        )
+
+    fun toggleTheme(dark: Boolean) {
+        viewModelScope.launch {
+            progressStore.setDarkAmoled(dark)
+        }
+    }
+
     fun toggleHideCompleted() {
         viewModelScope.launch {
             progressStore.setHideCompleted(!_latestProgress.value.hideCompleted)

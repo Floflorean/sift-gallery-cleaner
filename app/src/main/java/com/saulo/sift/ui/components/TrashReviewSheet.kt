@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -47,6 +46,7 @@ import coil.request.videoFrameMillis
 import com.saulo.sift.model.MediaItem
 import com.saulo.sift.model.formatFileSize
 import com.saulo.sift.ui.icons.SiftIcons
+import com.saulo.sift.ui.theme.SiftTheme
 import com.saulo.sift.ui.theme.TrashCoral
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -59,6 +59,7 @@ fun TrashReviewSheet(
     onConfirmTrash: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val colors = SiftTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val totalBytes = remember(stagedItems) { stagedItems.sumOf { it.sizeBytes } }
     val totalSizeLabel = remember(totalBytes) { formatFileSize(totalBytes) }
@@ -66,13 +67,15 @@ fun TrashReviewSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        containerColor = if (colors.isDark) colors.surfaceCard else colors.surface,
+        contentColor = colors.textPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(bottom = 16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
