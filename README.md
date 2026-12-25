@@ -12,6 +12,16 @@
 
 *Or browse [all releases](https://github.com/Floflorean/sift-gallery-cleaner/releases) · Looking for documents & downloads? Check out [Sift Files](https://github.com/Floflorean/sift-files-cleaner).*
 
+<br />
+
+<p align="center">
+  <img src="screenshots/home-dark.png" alt="Sift AMOLED Dark Home" width="250" />
+  &nbsp;&nbsp;
+  <img src="screenshots/deck-dark.png" alt="Sift Swipe Deck" width="250" />
+  &nbsp;&nbsp;
+  <img src="screenshots/home-light.png" alt="Sift Light Theme" width="250" />
+</p>
+
 </div>
 
 ---
