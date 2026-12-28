@@ -8,6 +8,8 @@ import com.saulo.sift.model.MediaItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.time.DateTimeException
 import java.time.Instant
 import java.time.ZoneId
@@ -56,7 +58,8 @@ class MediaRepository(private val context: Context) {
         return if (addedMs > 0L) addedMs else fallbackNowMs
     }
 
-    private fun queryMedia(isVideo: Boolean, zone: ZoneId): List<MediaItem> {
+    private suspend fun queryMedia(isVideo: Boolean, zone: ZoneId): List<MediaItem> {
+        val ctx = currentCoroutineContext()
         val collection = if (isVideo) {
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         } else {
@@ -129,6 +132,7 @@ class MediaRepository(private val context: Context) {
             val list = ArrayList<MediaItem>(initialCapacity)
 
             while (c.moveToNext()) {
+                ctx.ensureActive()
                 val id = c.getLong(idCol)
                 val uri = ContentUris.withAppendedId(collection, id)
                 val name = (if (nameCol >= 0) c.getString(nameCol) else null) ?: "Untitled"

@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.imageLoader
+import coil.request.Disposable
 import coil.request.ImageRequest
 import coil.request.videoFrameMillis
 import com.saulo.sift.model.MediaItem
@@ -152,18 +154,37 @@ fun SwipeDeck(
         val velocityThresholdPx = with(density) { SwipePhysics.VELOCITY_THRESHOLD_DP_PER_SEC.dp.toPx() }
         val minFlickPx = with(density) { SwipePhysics.MIN_FLICK_DP.dp.toPx() }
 
-        // Prefetch next 5 cards into Coil RAM cache at exact clamped card pixel size
+        // Prefetch next 5 cards into Coil RAM cache at exact clamped card pixel size, cancelling stale jobs
+        val prefetchJobs = remember { HashMap<String, Disposable>() }
+        DisposableEffect(Unit) {
+            onDispose {
+                prefetchJobs.values.forEach { it.dispose() }
+                prefetchJobs.clear()
+            }
+        }
         LaunchedEffect(cursorIndex, items.size, cardW, cardH) {
             val loader = context.imageLoader
+            val keepKeys = HashSet<String>(5)
             for (offset in 1..5) {
                 val upcoming = items.getOrNull(cursorIndex + offset) ?: break
-                loader.enqueue(
-                    ImageRequest.Builder(context)
-                        .data(upcoming.uri)
-                        .size(cardW, cardH)
-                        .apply { if (upcoming.isVideo) videoFrameMillis(500L) }
-                        .build()
-                )
+                keepKeys.add(upcoming.stableKey)
+                if (upcoming.stableKey !in prefetchJobs) {
+                    prefetchJobs[upcoming.stableKey] = loader.enqueue(
+                        ImageRequest.Builder(context)
+                            .data(upcoming.uri)
+                            .size(cardW, cardH)
+                            .apply { if (upcoming.isVideo) videoFrameMillis(500L) }
+                            .build()
+                    )
+                }
+            }
+            val it = prefetchJobs.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                if (entry.key !in keepKeys) {
+                    entry.value.dispose()
+                    it.remove()
+                }
             }
         }
 

@@ -1,6 +1,10 @@
 package com.saulo.sift.ui
 
 import android.app.Application
+import android.app.RecoverableSecurityException
+import android.content.IntentSender
+import android.os.Build
+import android.provider.MediaStore
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,12 +16,16 @@ import com.saulo.sift.model.MediaBucket
 import com.saulo.sift.model.MediaFilter
 import com.saulo.sift.model.MediaItem
 import com.saulo.sift.model.SortOrder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -79,8 +87,24 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _sortOrder = MutableStateFlow(SortOrder.NEWEST)
     private val _activeSession = MutableStateFlow<DeckSession?>(null)
     private val _stagedTrashMap = MutableStateFlow<LinkedHashMap<String, MediaItem>>(LinkedHashMap())
-    private val _undoStack = MutableStateFlow<List<SwipeDecision>>(emptyList())
+    private val undoDeque = ArrayDeque<SwipeDecision>()
+    private val _canUndo = MutableStateFlow(false)
     private val _latestProgress = MutableStateFlow(SavedProgress())
+
+    // Trash submission state kept in ViewModel so API 29/30+ IPC queues survive rotation
+    private val _isTrashSubmitting = MutableStateFlow(false)
+    val isTrashSubmitting: StateFlow<Boolean> = _isTrashSubmitting.asStateFlow()
+    private val _pendingTrashIntentSender = MutableStateFlow<IntentSender?>(null)
+    val pendingTrashIntentSender: StateFlow<IntentSender?> = _pendingTrashIntentSender.asStateFlow()
+    private val _trashEvent = MutableStateFlow<TrashUiEvent?>(null)
+    val trashEvent: StateFlow<TrashUiEvent?> = _trashEvent.asStateFlow()
+
+    private var activeTrashBatch: List<MediaItem> = emptyList()
+    private var remainingTrashBatches: List<List<MediaItem>> = emptyList()
+    private var pendingLegacyDeleteItem: MediaItem? = null
+    private var remainingLegacyDeletes: List<MediaItem> = emptyList()
+    private var legacySessionDeletedCount: Int = 0
+    private var hasLoadedOnce: Boolean = false
 
     private var refreshJob: Job? = null
     private var deckBuildJob: Job? = null
@@ -88,7 +112,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch {
             progressStore.progressFlow.collect { saved ->
-                _latestProgress.value = saved
+                _latestProgress.value = saved.copy(keptKeys = progressStore.applyPending(saved.keptKeys))
             }
         }
     }
@@ -97,9 +121,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _selectedFilter,
         _groupMode,
         _sortOrder,
-        _latestProgress
-    ) { filter, group, sort, progress ->
-        FilterConfig(filter, group, sort, progress)
+        _latestProgress.map { it.keptKeys to it.hideCompleted }.distinctUntilChanged()
+    ) { filter, group, sort, keptAndHide ->
+        FilterConfig(filter, group, sort, keptAndHide.first, keptAndHide.second)
     }
 
     /**
@@ -122,8 +146,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _isLoading,
         _allMedia,
         filterConfigFlow,
-        _stagedTrashMap
-    ) { loading, allMedia, cfg, trashMap ->
+        _stagedTrashMap,
+        _latestProgress
+    ) { loading, allMedia, cfg, trashMap, progress ->
         val trashKeys = trashMap.keys
         val stagedList = trashMap.values.toList()
         var stagedBytes = 0L
@@ -135,7 +160,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 selectedFilter = cfg.filter,
                 groupMode = cfg.groupMode,
                 sortOrder = cfg.sortOrder,
-                progress = cfg.progress,
+                progress = progress,
                 stagedTrash = stagedList,
                 stagedTrashBytes = stagedBytes
             )
@@ -144,7 +169,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val filtered = ArrayList<MediaItem>(allMedia.size / 2 + 16)
         var totalFilteredBytes = 0L
         var unreviewedCount = 0
-        val keptKeys = cfg.progress.keptKeys
+        val keptKeys = cfg.keptKeys
 
         for (item in allMedia) {
             if (!matchesFilter(item, cfg.filter)) continue
@@ -161,7 +186,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             sortOrder = cfg.sortOrder,
             keptKeys = keptKeys,
             trashKeys = trashKeys,
-            hideCompleted = cfg.progress.hideCompleted
+            hideCompleted = cfg.hideCompleted
         )
 
         HomeUiState(
@@ -173,7 +198,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             selectedFilter = cfg.filter,
             groupMode = cfg.groupMode,
             sortOrder = cfg.sortOrder,
-            progress = cfg.progress,
+            progress = progress,
             stagedTrash = stagedList,
             stagedTrashBytes = stagedBytes
         )
@@ -192,8 +217,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _activeSession,
         _sortOrder,
         _stagedTrashMap,
-        _undoStack
-    ) { session, sort, trashMap, undo ->
+        _canUndo
+    ) { session, sort, trashMap, canUndo ->
         var bytes = 0L
         for (item in trashMap.values) bytes += item.sizeBytes
         DeckUiState(
@@ -201,7 +226,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             sortOrder = sort,
             stagedTrashCount = trashMap.size,
             stagedTrashBytes = bytes,
-            canUndo = undo.isNotEmpty()
+            canUndo = canUndo
         )
     }.stateIn(
         scope = viewModelScope,
@@ -209,12 +234,34 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         initialValue = DeckUiState()
     )
 
-    fun refreshMedia() {
+    fun refreshMedia(force: Boolean = false) {
+        if (!force && hasLoadedOnce) return
+        hasLoadedOnce = true
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             _isLoading.value = true
-            _allMedia.value = repository.loadAllMedia()
-            _isLoading.value = false
+            try {
+                val loaded = repository.loadAllMedia()
+                _allMedia.value = loaded
+                // Prune stale staged-trash entries that no longer exist on disk
+                val currentTrash = _stagedTrashMap.value
+                if (currentTrash.isNotEmpty()) {
+                    val liveKeys = withContext(Dispatchers.Default) {
+                        loaded.mapTo(HashSet(loaded.size)) { it.stableKey }
+                    }
+                    val pruned = LinkedHashMap<String, MediaItem>()
+                    for ((k, v) in currentTrash) {
+                        if (k in liveKeys) pruned[k] = v
+                    }
+                    if (pruned.size != currentTrash.size) {
+                        _stagedTrashMap.value = pruned
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isLoading.value = false
+            }
         }
     }
 
@@ -244,7 +291,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 )
                 reviewedPrefix + remainingSorted
             }
-            if (_activeSession.value?.title == session.title) {
+            if (_activeSession.value === session) {
                 _activeSession.value = session.copy(queue = reordered)
             }
         }
@@ -302,7 +349,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
             if (sorted.isEmpty()) return@launch
-            _undoStack.value = emptyList()
+            clearUndoStack()
             _activeSession.value = DeckSession(
                 title = bucket.title,
                 queue = sorted,
@@ -334,7 +381,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 shuffle -> "Random Mix · ${filter.label}"
                 else -> "Quick Clean · ${filter.label}"
             }
-            _undoStack.value = emptyList()
+            clearUndoStack()
             _activeSession.value = DeckSession(
                 title = title,
                 queue = finalQueue,
@@ -346,32 +393,52 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     fun closeDeck() {
         deckBuildJob?.cancel()
         _activeSession.value = null
-        _undoStack.value = emptyList()
+        clearUndoStack()
         flushPendingProgress()
+    }
+
+    private fun pushUndo(decision: SwipeDecision) {
+        if (undoDeque.size >= MAX_UNDO_HISTORY) undoDeque.removeFirst()
+        undoDeque.addLast(decision)
+        _canUndo.value = undoDeque.isNotEmpty()
+    }
+
+    private fun clearUndoStack() {
+        undoDeque.clear()
+        _canUndo.value = false
+    }
+
+    private fun removeUndoMatching(predicate: (SwipeDecision) -> Boolean) {
+        val it = undoDeque.iterator()
+        while (it.hasNext()) {
+            if (predicate(it.next())) it.remove()
+        }
+        _canUndo.value = undoDeque.isNotEmpty()
     }
 
     /** O(1) advance + batched disk write (guarded against duplicate commits) */
     fun swipeKeep(item: MediaItem) {
+        deckBuildJob?.cancel()
         if (!advanceCursorIfMatches(item)) return
-        _undoStack.value = _undoStack.value + SwipeDecision(item, wasTrashed = false)
+        pushUndo(SwipeDecision(item, wasTrashed = false))
         progressStore.markKeptBatched(item.stableKey)
     }
 
     /** O(1) advance + map insert (guarded against duplicate commits) */
     fun swipeTrash(item: MediaItem) {
+        deckBuildJob?.cancel()
         if (!advanceCursorIfMatches(item)) return
         val updated = LinkedHashMap(_stagedTrashMap.value)
         updated[item.stableKey] = item
         _stagedTrashMap.value = updated
-        _undoStack.value = _undoStack.value + SwipeDecision(item, wasTrashed = true)
+        pushUndo(SwipeDecision(item, wasTrashed = true))
     }
 
     /** O(1) cursor rewind with duplicate-entry protection */
     fun undoLast() {
-        val stack = _undoStack.value
-        if (stack.isEmpty()) return
-        val last = stack.last()
-        _undoStack.value = stack.dropLast(1)
+        deckBuildJob?.cancel()
+        val last = undoDeque.removeLastOrNull() ?: return
+        _canUndo.value = undoDeque.isNotEmpty()
 
         if (last.wasTrashed) {
             val updated = LinkedHashMap(_stagedTrashMap.value)
@@ -384,7 +451,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _activeSession.value = _activeSession.value?.let { session ->
             val prevIdx = (session.cursorIndex - 1).coerceAtLeast(0)
             if (session.queue.getOrNull(prevIdx)?.stableKey == last.item.stableKey) {
-                // Defensively strip any duplicate of this item in the remaining suffix
                 val split = session.reviewedInSession
                 val suffix = session.queue.subList(split, session.queue.size)
                 if (suffix.any { it.stableKey == last.item.stableKey }) {
@@ -398,26 +464,31 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
             } else {
                 val split = session.reviewedInSession
-                val prefix = session.queue.subList(0, split)
+                val cleanedPrefix = session.queue
+                    .subList(0, split)
+                    .filterNot { it.stableKey == last.item.stableKey }
                 val suffix = session.queue
                     .subList(split, session.queue.size)
                     .filterNot { it.stableKey == last.item.stableKey }
-                session.copy(queue = prefix + last.item + suffix)
+                session.copy(
+                    queue = cleanedPrefix + last.item + suffix,
+                    cursorIndex = cleanedPrefix.size
+                )
             }
         }
     }
 
     fun restoreFromTrash(item: MediaItem) {
+        deckBuildJob?.cancel()
         val updated = LinkedHashMap(_stagedTrashMap.value)
         updated.remove(item.stableKey)
         _stagedTrashMap.value = updated
-        _undoStack.value = _undoStack.value.filterNot { it.item.stableKey == item.stableKey }
+        removeUndoMatching { it.item.stableKey == item.stableKey }
 
         _activeSession.value = _activeSession.value?.let { session ->
             val split = session.reviewedInSession
             val prefix = session.queue.subList(0, split)
             val remaining = session.queue.subList(split, session.queue.size)
-            // Only re-insert if this item actually came from the active session's reviewed prefix
             val belongedToSession = prefix.any { it.stableKey == item.stableKey }
             if (belongedToSession && remaining.none { it.stableKey == item.stableKey }) {
                 val cleanedPrefix = prefix.filterNot { it.stableKey == item.stableKey }
@@ -432,11 +503,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearTrashTray() {
+        deckBuildJob?.cancel()
         val restored = _stagedTrashMap.value.values.toList()
         _stagedTrashMap.value = LinkedHashMap()
         if (restored.isNotEmpty()) {
             val restoredKeys = restored.mapTo(HashSet()) { it.stableKey }
-            _undoStack.value = _undoStack.value.filterNot { it.item.stableKey in restoredKeys }
+            removeUndoMatching { it.item.stableKey in restoredKeys }
 
             _activeSession.value = _activeSession.value?.let { session ->
                 val split = session.reviewedInSession
@@ -461,7 +533,185 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun consumeTrashEvent() {
+        _trashEvent.value = null
+    }
+
+    fun submitTrash() {
+        if (_isTrashSubmitting.value) return
+        val stagedItems = _stagedTrashMap.value.values.toList()
+        if (stagedItems.isEmpty()) return
+        _isTrashSubmitting.value = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            launchNextTrashBatch(stagedItems.chunked(TRASH_BATCH_SIZE))
+        } else {
+            legacySessionDeletedCount = 0
+            processLegacyDeletes(stagedItems)
+        }
+    }
+
+    fun onTrashIntentResult(granted: Boolean) {
+        _pendingTrashIntentSender.value = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (granted) {
+                val confirmed = activeTrashBatch
+                activeTrashBatch = emptyList()
+                if (confirmed.isNotEmpty()) {
+                    onTrashConfirmed(confirmed)
+                }
+                if (remainingTrashBatches.isNotEmpty()) {
+                    launchNextTrashBatch(remainingTrashBatches)
+                } else {
+                    _isTrashSubmitting.value = false
+                    _trashEvent.value = TrashUiEvent(
+                        message = "Moved items to Trash",
+                        closeSheet = true
+                    )
+                }
+            } else {
+                activeTrashBatch = emptyList()
+                remainingTrashBatches = emptyList()
+                _isTrashSubmitting.value = false
+            }
+        } else {
+            val pending = pendingLegacyDeleteItem
+            val rest = remainingLegacyDeletes
+            pendingLegacyDeleteItem = null
+            remainingLegacyDeletes = emptyList()
+
+            if (granted && pending != null) {
+                viewModelScope.launch {
+                    var deleted = false
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        deleted = try {
+                            getApplication<Application>().contentResolver.delete(pending.uri, null, null) > 0
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (!deleted) {
+                            removeMissingFromTrash(pending.stableKey)
+                        }
+                    }
+                    if (deleted) {
+                        legacySessionDeletedCount++
+                        onTrashConfirmed(listOf(pending))
+                    }
+                    if (rest.isNotEmpty()) {
+                        processLegacyDeletes(rest)
+                    } else {
+                        _isTrashSubmitting.value = false
+                        _trashEvent.value = TrashUiEvent(
+                            message = if (legacySessionDeletedCount > 0) "Deleted items" else null,
+                            closeSheet = true
+                        )
+                    }
+                }
+            } else {
+                _isTrashSubmitting.value = false
+            }
+        }
+    }
+
+    private fun launchNextTrashBatch(batches: List<List<MediaItem>>) {
+        val batch = batches.firstOrNull()
+        if (batch == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            _isTrashSubmitting.value = false
+            return
+        }
+        viewModelScope.launch {
+            val intentSender = try {
+                withContext(Dispatchers.IO) {
+                    val uris = batch.map { it.uri }
+                    MediaStore.createTrashRequest(getApplication<Application>().contentResolver, uris, true)
+                        .intentSender
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+
+            if (intentSender != null) {
+                activeTrashBatch = batch
+                remainingTrashBatches = batches.drop(1)
+                _pendingTrashIntentSender.value = intentSender
+            } else {
+                activeTrashBatch = emptyList()
+                remainingTrashBatches = emptyList()
+                _isTrashSubmitting.value = false
+                _trashEvent.value = TrashUiEvent(
+                    message = "Some items were already removed — refreshing gallery",
+                    closeSheet = false
+                )
+                refreshMedia(force = true)
+            }
+        }
+    }
+
+    private fun processLegacyDeletes(queue: List<MediaItem>) {
+        viewModelScope.launch {
+            val resolver = getApplication<Application>().contentResolver
+            val deleted = mutableListOf<MediaItem>()
+            val missingKeys = mutableListOf<String>()
+            var recoverable: Pair<MediaItem, RecoverableSecurityException>? = null
+            var nextIndex = 0
+
+            withContext(NonCancellable + Dispatchers.IO) {
+                for (i in queue.indices) {
+                    val item = queue[i]
+                    nextIndex = i + 1
+                    try {
+                        if (resolver.delete(item.uri, null, null) > 0) {
+                            deleted.add(item)
+                        } else {
+                            missingKeys.add(item.stableKey)
+                        }
+                    } catch (rse: RecoverableSecurityException) {
+                        recoverable = item to rse
+                        break
+                    } catch (_: SecurityException) {
+                        // Skip unwritable item safely
+                    } catch (_: Exception) {
+                        missingKeys.add(item.stableKey)
+                    }
+                }
+            }
+
+            if (missingKeys.isNotEmpty()) {
+                val updated = LinkedHashMap(_stagedTrashMap.value)
+                for (k in missingKeys) updated.remove(k)
+                _stagedTrashMap.value = updated
+            }
+            if (deleted.isNotEmpty()) {
+                legacySessionDeletedCount += deleted.size
+                onTrashConfirmed(deleted)
+            }
+
+            val rsePair = recoverable
+            if (rsePair != null) {
+                pendingLegacyDeleteItem = rsePair.first
+                remainingLegacyDeletes = queue.drop(nextIndex)
+                _pendingTrashIntentSender.value = rsePair.second.userAction.actionIntent.intentSender
+            } else {
+                _isTrashSubmitting.value = false
+                _trashEvent.value = TrashUiEvent(
+                    message = if (legacySessionDeletedCount > 0) "Deleted items" else null,
+                    closeSheet = true
+                )
+            }
+        }
+    }
+
+    private fun removeMissingFromTrash(stableKey: String) {
+        val current = _stagedTrashMap.value
+        if (stableKey !in current) return
+        val updated = LinkedHashMap(current)
+        updated.remove(stableKey)
+        _stagedTrashMap.value = updated
+    }
+
     fun onTrashConfirmed(deletedItems: List<MediaItem>) {
+        deckBuildJob?.cancel()
         val deletedKeys = deletedItems.mapTo(HashSet()) { it.stableKey }
         val freedBytes = deletedItems.sumOf { it.sizeBytes }
 
@@ -480,10 +730,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 .filterNot { it.stableKey in deletedKeys }
             session.copy(queue = prefix + remaining, cursorIndex = prefix.size)
         }
-        _undoStack.value = _undoStack.value.filterNot { it.item.stableKey in deletedKeys }
+        removeUndoMatching { it.item.stableKey in deletedKeys }
 
         viewModelScope.launch {
-            progressStore.recordDeletion(deletedKeys, freedBytes)
+            runCatching {
+                progressStore.recordDeletion(deletedKeys, freedBytes)
+            }.onFailure { if (it is CancellationException) throw it }
         }
     }
 
@@ -664,6 +916,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val filter: MediaFilter,
         val groupMode: GroupMode,
         val sortOrder: SortOrder,
-        val progress: SavedProgress
+        val keptKeys: Set<String>,
+        val hideCompleted: Boolean
     )
+
+    data class TrashUiEvent(
+        val message: String? = null,
+        val closeSheet: Boolean = false
+    )
+
+    companion object {
+        private const val TRASH_BATCH_SIZE = 100
+        private const val MAX_UNDO_HISTORY = 500
+    }
 }

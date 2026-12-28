@@ -86,7 +86,7 @@ fun VideoPlayerCard(
             return@LaunchedEffect
         }
         delay(140L)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
             readyToAttachPlayer = true
         }
     }
@@ -112,6 +112,12 @@ fun VideoPlayerCard(
         }
 
         if (readyToAttachPlayer && !playbackError) {
+            val audioAttrs = remember {
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build()
+            }
             val exoPlayer = remember(uri) {
                 val loadControl = DefaultLoadControl.Builder()
                     .setBufferDurationsMs(
@@ -122,14 +128,9 @@ fun VideoPlayerCard(
                     )
                     .build()
 
-                val audioAttrs = AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                    .build()
-
                 ExoPlayer.Builder(appContext)
                     .setLoadControl(loadControl)
-                    .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ true)
+                    .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ !isMuted)
                     .setHandleAudioBecomingNoisy(true)
                     .build()
                     .apply {
@@ -143,6 +144,16 @@ fun VideoPlayerCard(
                                 firstFrameRendered = true
                             }
 
+                            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                                if (!playWhenReady && (
+                                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                                            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                                        )
+                                ) {
+                                    isPlaying = false
+                                }
+                            }
+
                             override fun onPlayerError(error: PlaybackException) {
                                 playbackError = true
                             }
@@ -152,10 +163,13 @@ fun VideoPlayerCard(
             }
 
             LaunchedEffect(isActive, isPlaying, exoPlayer) {
-                exoPlayer.playWhenReady = isActive && isPlaying
+                val shouldPlay = isActive && isPlaying &&
+                    lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                exoPlayer.playWhenReady = shouldPlay
             }
 
             LaunchedEffect(isMuted, exoPlayer) {
+                exoPlayer.setAudioAttributes(audioAttrs, !isMuted)
                 exoPlayer.volume = if (isMuted) 0f else 1f
             }
 
@@ -190,6 +204,9 @@ fun VideoPlayerCard(
                     if (view.player !== exoPlayer) {
                         view.player = exoPlayer
                     }
+                },
+                onRelease = { view ->
+                    view.player = null
                 },
                 modifier = Modifier.fillMaxSize()
             )
